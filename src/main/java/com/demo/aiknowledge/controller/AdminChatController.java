@@ -337,7 +337,7 @@ public class AdminChatController {
                 String sourcesJson = cached.getSources() != null && !cached.getSources().isEmpty()
                         ? objectMapper.writeValueAsString(cached.getSources()) : null;
                 adminChatService.completeStreamingMessage(
-                        adminId, conversationId, question, answer, taskType, sourcesJson, traceId);
+                        adminId, conversationId, question, answer, taskType, sourcesJson, traceId, cached.getSteps());
 
                 log.info("[Admin Stream] Cache hit, streamed {} chars for traceId={}", answer.length(), traceId);
                 sink.complete();

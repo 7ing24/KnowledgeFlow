@@ -220,10 +220,11 @@ public class ChatServiceImpl implements ChatService {
                     } catch (Exception e) {
                         log.error("Failed to serialize sources", e);
                     }
-                } else {
-                    if (isUnanswered(answer)) {
-                        qaUnansweredService.recordUnansweredQuestion(content);
-                    }
+                }
+
+                // 未命中判定：无来源 OR 回答含兜底关键词，满足其一即记录
+                if (sourcesJson == null || isUnanswered(answer)) {
+                    qaUnansweredService.recordUnansweredQuestion(content);
                 }
 
                 // 3. 保存 AI 回答
@@ -387,8 +388,8 @@ public class ChatServiceImpl implements ChatService {
             agentTraceService.recordEvent("QA_LOG_RECORDED", "DB", null,
                     Map.of("qaLogId", qaLog.getId()));
 
-            // 4. 未回答问题记录（对齐非流式：仅在无参考来源时记录）
-            if (sourcesJson == null && isUnanswered(answer)) {
+            // 4. 未回答问题记录：无来源 OR 回答含兜底关键词，满足其一即记录
+            if (sourcesJson == null || isUnanswered(answer)) {
                 qaUnansweredService.recordUnansweredQuestion(question);
             }
 

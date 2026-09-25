@@ -1,133 +1,137 @@
-"""测试 text_splitter 文本分块器"""
+"""测试 ParentChildChunker 语义感知父子块切分器"""
 
 import pytest
 from langchain_core.documents import Document
-from service.text_splitter import SemanticChunkerSplitter, AdaptiveChunker, create_chunker
+from service.parent_child_chunker import ParentChildChunker
 
 
 @pytest.fixture
-def splitter():
-    return SemanticChunkerSplitter(chunk_size=200, chunk_overlap=20, min_chunk_size=50)
+def chunker():
+    """无 embeddings 的切分器（降级为递归切分）"""
+    return ParentChildChunker(
+        embeddings=None,
+        parent_chunk_size=500,
+        parent_chunk_overlap=50,
+        child_chunk_size=200,
+        child_chunk_overlap=30,
+    )
 
 
-@pytest.fixture
-def adaptive_chunker():
-    return AdaptiveChunker({"chunk_size": 200, "chunk_overlap": 20, "min_chunk_size": 50})
+class TestParentChildChunker:
+    """测试父子块切分器"""
 
+    def test_empty_document(self, chunker):
+        """空文档不产生任何块"""
+        docs = [Document(page_content="", metadata={"source": "test"})]
+        parents, children = chunker.split_documents(docs)
+        assert parents == []
+        assert children == []
 
-class TestSemanticChunkerSplitter:
-    """测试语义分块器"""
+    def test_short_text_single_parent(self, chunker):
+        """短文本只产生一个父块"""
+        docs = [Document(page_content="这是一段很短的文本。", metadata={"source": "test.txt"})]
+        parents, children = chunker.split_documents(docs)
+        assert len(parents) == 1
+        assert len(children) >= 1
+        assert parents[0].metadata["doc_level"] == "parent"
+        assert parents[0].metadata["source"] == "test.txt"
 
-    def test_split_empty_text(self, splitter):
-        """测试空文本"""
-        assert splitter.split_text("") == []
-        assert splitter.split_text("   ") == []
-        assert splitter.split_text(None) == []
+    def test_markdown_outline_split(self, chunker):
+        """Markdown 文档按大纲切分为多个父块"""
+        md = """# 第一章 引言
 
-    def test_split_short_text(self, splitter):
-        """测试短文本（不需要切分）"""
-        text = "这是一段短文本。"
-        chunks = splitter.split_text(text)
-        assert len(chunks) == 1
-        assert chunks[0] == text
+这是引言的内容，介绍研究背景。
 
-    def test_split_by_paragraph(self, splitter):
-        """测试按段落切分"""
-        text = "段落一的内容。\n\n段落二的内容。\n\n段落三的内容。"
-        chunks = splitter.split_text(text)
-        assert len(chunks) >= 1
+## 1.1 研究背景
 
-    def test_split_long_paragraph(self, splitter):
-        """测试长段落按句子切分"""
-        # 构造超过 chunk_size 的段落（每句约8字符，需要足够多句）
-        sentences = ["这是编号" + str(i) + "的一个测试句子。" for i in range(50)]
-        text = "".join(sentences)
-        chunks = splitter.split_text(text)
-        assert len(chunks) > 1
+详细的研究背景描述。
 
-    def test_merge_small_chunks(self, splitter):
-        """测试合并小块"""
-        # 构造多个小块
-        small_chunks = ["短", "文本", "块"]
-        merged = splitter._merge_small_chunks(small_chunks)
-        # 应该被合并
-        assert len(merged) < len(small_chunks)
+## 1.2 研究目标
 
-    def test_clean_text(self, splitter):
-        """测试文本清理"""
-        text = "有\r\n多余  的\t空格"
-        cleaned = splitter._clean_text(text)
-        assert "\r\n" not in cleaned
-        assert "\t" not in cleaned
+研究目标的说明。
 
-    def test_split_documents(self, splitter):
-        """测试分割文档列表"""
+# 第二章 方法
+
+方法论的描述。
+
+## 2.1 数据收集
+
+数据收集方法。
+"""
+        docs = [Document(page_content=md, metadata={"source": "paper.md", "file_type": "md"})]
+        parents, children = chunker.split_documents(docs)
+        # 大纲切分应产生多个父块
+        assert len(parents) >= 3
+        # 子块数量 >= 父块数量
+        assert len(children) >= len(parents)
+
+    def test_flat_text_semantic_split(self, chunker):
+        """无标题的扁平长文本走递归切分"""
+        # 构造足够长的文本触发切分
+        text = "这是测试段落，用于验证递归切分的效果。" * 100
+        docs = [Document(page_content=text, metadata={"source": "flat.txt"})]
+        parents, children = chunker.split_documents(docs)
+        assert len(parents) > 1
+        assert len(children) >= len(parents)
+
+    def test_parent_metadata_fields(self, chunker):
+        """父块 metadata 包含必要字段"""
+        docs = [Document(page_content="测试内容。" * 20, metadata={"source": "test.pdf", "page": 1})]
+        parents, _ = chunker.split_documents(docs)
+        for p in parents:
+            assert "parent_id" in p.metadata
+            assert "parent_chunk_index" in p.metadata
+            assert p.metadata["doc_level"] == "parent"
+            assert p.metadata["source"] == "test.pdf"
+            assert p.metadata["page"] == 1
+
+    def test_child_metadata_fields(self, chunker):
+        """子块 metadata 包含 parent_id 和 chunk_index"""
+        docs = [Document(page_content="测试内容。" * 20, metadata={"source": "test.pdf"})]
+        parents, children = chunker.split_documents(docs)
+        parent_ids = {p.metadata["parent_id"] for p in parents}
+        for c in children:
+            assert "parent_id" in c.metadata
+            assert c.metadata["parent_id"] in parent_ids
+            assert "chunk_index" in c.metadata
+            assert "total_chunks" in c.metadata
+            assert c.metadata["doc_level"] == "child"
+            assert c.metadata["total_chunks"] == len(children)
+
+    def test_child_links_to_parent(self, chunker):
+        """子块的 parent_id 指向有效的父块"""
+        text = "第一段内容。\n\n" + "很长的内容。" * 50 + "\n\n第三段内容。"
+        docs = [Document(page_content=text, metadata={"source": "test.txt"})]
+        parents, children = chunker.split_documents(docs)
+        parent_ids = {p.metadata["parent_id"] for p in parents}
+        for c in children:
+            assert c.metadata["parent_id"] in parent_ids
+
+    def test_tail_merge(self, chunker):
+        """过小的尾部子块应合并到前一个"""
+        # 构造一个恰好能触发尾部合并的文本
+        text = "A" * 190 + "B" * 190 + "C" * 10  # 最后一段很短
+        docs = [Document(page_content=text, metadata={"source": "test.txt"})]
+        _, children = chunker.split_documents(docs)
+        # 不应有 < 50 字符的子块（除非是唯一的块）
+        for c in children:
+            if len(children) > 1:
+                assert len(c.page_content) >= 50
+
+    def test_multiple_documents(self, chunker):
+        """多个文档独立切分"""
         docs = [
-            Document(page_content="文档一的内容，比较短。", metadata={"source": "test1"}),
-            Document(page_content="文档二的内容，也比较短。", metadata={"source": "test2"}),
+            Document(page_content="文档一的内容。" * 10, metadata={"source": "a.txt"}),
+            Document(page_content="文档二的内容。" * 10, metadata={"source": "b.txt"}),
         ]
-        result = splitter.split_documents(docs)
-        assert len(result) >= 2
-        # 检查 metadata 被保留
-        for doc in result:
-            assert "source" in doc.metadata
-            assert "chunk_index" in doc.metadata
-            assert "total_chunks" in doc.metadata
+        parents, children = chunker.split_documents(docs)
+        sources = {p.metadata["source"] for p in parents}
+        assert "a.txt" in sources
+        assert "b.txt" in sources
 
-    def test_split_by_punctuation(self, splitter):
-        """测试按标点切分"""
-        text = "这是一段很长的文本，包含很多逗号。还有句号！还有感叹号？"
-        chunks = splitter._split_by_punctuation(text)
-        assert len(chunks) >= 1
-
-
-class TestAdaptiveChunker:
-    """测试自适应分块器"""
-
-    def test_default_config(self):
-        """测试默认配置"""
-        chunker = AdaptiveChunker()
-        assert chunker.chunk_size == 500
-        assert chunker.chunk_overlap == 50
-        assert chunker.min_chunk_size == 100
-        assert chunker.strategy == "semantic"
-
-    def test_custom_config(self):
-        """测试自定义配置"""
-        config = {"chunk_size": 300, "chunk_overlap": 30, "strategy": "recursive"}
-        chunker = AdaptiveChunker(config)
-        assert chunker.chunk_size == 300
-        assert chunker.strategy == "recursive"
-
-    def test_split_documents(self, adaptive_chunker):
-        """测试分割文档"""
-        docs = [Document(page_content="测试内容。" * 20, metadata={"file_type": "txt"})]
-        result = adaptive_chunker.split_documents(docs)
-        assert len(result) >= 1
-
-    def test_image_docs_returned_as_is(self, adaptive_chunker):
-        """测试图片文档不切分"""
-        docs = [Document(page_content="OCR识别结果", metadata={"file_type": "image"})]
-        result = adaptive_chunker.split_documents(docs)
-        assert len(result) == 1
-        assert result[0].page_content == "OCR识别结果"
-
-    def test_update_config(self, adaptive_chunker):
-        """测试更新配置"""
-        adaptive_chunker.update_config({"chunk_size": 1000})
-        assert adaptive_chunker.chunk_size == 1000
-
-
-class TestCreateChunker:
-    """测试工厂函数"""
-
-    def test_create_default(self):
-        """测试默认创建"""
-        chunker = create_chunker()
-        assert isinstance(chunker, AdaptiveChunker)
-
-    def test_create_with_config(self):
-        """测试带配置创建"""
-        config = {"chunk_size": 100}
-        chunker = create_chunker(config)
-        assert chunker.chunk_size == 100
+    def test_doc_id_in_parent_id(self, chunker):
+        """parent_id 包含 doc_id"""
+        docs = [Document(page_content="测试。" * 20, metadata={"source": "test", "doc_id": "abc123"})]
+        parents, _ = chunker.split_documents(docs)
+        for p in parents:
+            assert "doc_abc123_parent_" in p.metadata["parent_id"]

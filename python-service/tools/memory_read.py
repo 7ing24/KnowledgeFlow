@@ -5,15 +5,11 @@ from core.redis_client import redis_client
 from core.llm import LLMService
 from core.text_utils import estimate_tokens
 
-# 压缩阈值：实际喂给大模型的上下文（摘要 + 会话列表）token 数 > 此值触发压缩。
-# 压缩后摘要并入、列表被物理裁剪，输入总量回落，阈值重新武装——之后输入要再次
-# 超过 COMPRESS_TOKEN_THRESHOLD 才会再次触发（相当于"每攒约 10000 token 的新输入就压一次"）。
-COMPRESS_TOKEN_THRESHOLD = 10000
 KEEP_RECENT_MSG = 20  # 保留最近 10 轮完整对话（每轮 1 user + 1 assistant，共 20 条消息）不压缩
 
 
 class WorkingMemoryReadTool(Tool):
-    """对话记忆读取工具（L0 工作记忆，含 Token 驱动的上下文压缩）"""
+    """对话记忆读取工具（L0 工作记忆，滑动窗口压缩）"""
 
     def __init__(self):
         input_schema = ToolSchema(
@@ -68,7 +64,7 @@ class WorkingMemoryReadTool(Tool):
             timeout_ms=10000,
             max_retries=1,
             permission="user",
-            description="读取L0工作记忆（Token驱动压缩）"
+            description="读取L0工作记忆（滑动窗口压缩）"
         )
 
         super().__init__(
@@ -97,33 +93,24 @@ class WorkingMemoryReadTool(Tool):
         all_messages = redis_client.get_all_messages(conversation_id)
         cached_summary = redis_client.get_summary(conversation_id)
 
-        full_text = "\n".join(
-            f"{m.get('role', 'unknown')}: {m.get('content', '')}"
-            for m in all_messages
-        )
-        list_tokens = estimate_tokens(full_text)
-        # 实际喂给大模型的是「摘要 + 会话列表」，因此阈值判断也要以实际输入为准
-        summary_tokens = estimate_tokens(cached_summary) if cached_summary else 0
-        input_tokens = summary_tokens + list_tokens
-
-        # ── 未超过 token 阈值，或消息不足一个窗口：不压缩 ──
-        # 若已有摘要，则「摘要 + 全部原始消息」一起作为上下文返回，否则返回全部原始消息
-        if input_tokens <= COMPRESS_TOKEN_THRESHOLD or len(all_messages) <= KEEP_RECENT_MSG:
+        # ── 消息不足一个窗口：不压缩 ──
+        if len(all_messages) <= KEEP_RECENT_MSG:
             if cached_summary:
+                all_text = cached_summary + "\n".join(m.get("content", "") for m in all_messages)
                 return {
                     "messages": [{"role": "system", "content": f"[历史对话摘要] {cached_summary}"}] + all_messages,
                     "conversation_id": conversation_id,
                     "total_count": total_count, "compressed": False,
-                    "token_count": input_tokens,
+                    "token_count": estimate_tokens(all_text),
                 }
+            msg_text = "\n".join(m.get("content", "") for m in all_messages)
             return {
                 "messages": all_messages, "conversation_id": conversation_id,
                 "total_count": total_count, "compressed": False,
-                "token_count": list_tokens,
+                "token_count": estimate_tokens(msg_text),
             }
 
-        # ── 超过 token 阈值：压缩窗口之外的消息，并物理裁剪列表 ──
-        # 裁剪后列表 token 总量回落、阈值重新武装——之后输入要再次超过阈值才会压缩。
+        # ── 消息超过一个窗口：压缩窗口之外的消息，并物理裁剪列表 ──
         early = all_messages[:-KEEP_RECENT_MSG]
         recent = all_messages[-KEEP_RECENT_MSG:]
 
@@ -132,13 +119,13 @@ class WorkingMemoryReadTool(Tool):
             summary = self._recompress(cached_summary, early, conversation_id)
             config.logger.info(
                 f"[{conversation_id}] Recompress: old_summary + "
-                f"{len(early)} msgs → new (input={input_tokens}t)"
+                f"{len(early)} msgs → new summary"
             )
         else:
             summary = self._compress(early, conversation_id)
             config.logger.info(
                 f"[{conversation_id}] First compress: "
-                f"{len(early)} msgs → summary (input={input_tokens}t)"
+                f"{len(early)} msgs → summary"
             )
 
         # 摘要成为被裁剪消息的唯一记录，TTL 与消息列表一致（24h），避免先于消息过期

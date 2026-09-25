@@ -171,7 +171,7 @@ class ChitChatAgent:
                 f"回复要简短有趣，100字以内。不要说'你可以问我知识类问题'这种话。{context_section}\n用户说：{question}"
             )
             full_answer = ""
-            for chunk in llm.llm.stream(prompt):
+            for chunk in llm.generate(prompt, stream=True):
                 full_answer += chunk
                 yield json.dumps({"type": "token", "content": chunk})
 

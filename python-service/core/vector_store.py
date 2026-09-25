@@ -182,11 +182,7 @@ class VectorStoreManager:
             config.logger.error(f"Milvus hybrid search failed: {e}")
             docs = []
 
-        # 父子块：子块检索结果 → 查 MySQL 父块
-        if not skip_parent_fetch:
-            docs = self._fetch_parent_chunks(docs)
-
-        # Rerank
+        # Rerank（对子块精排，从 RRF 候选中选出 top_k）
         if docs and use_rerank and self.reranker:
             try:
                 rerank_results = self.reranker.rerank(query, docs, top_k=k)
@@ -196,6 +192,10 @@ class VectorStoreManager:
             except Exception as e:
                 config.logger.warning(f"Rerank failed: {e}")
 
+        # 父子块：子块检索结果 → 查 MySQL 父块
+        if not skip_parent_fetch:
+            docs = self._fetch_parent_chunks(docs)
+
         config.logger.info(
             f"Milvus search completed in {time.time() - start_time:.4f}s, "
             f"returning {len(docs)} documents"
@@ -203,7 +203,10 @@ class VectorStoreManager:
         return docs
 
     def _fetch_parent_chunks(self, child_docs: List[Document]) -> List[Document]:
-        """从子块提取 parent_id → 查 MySQL → 返回父块（去重+分数继承）"""
+        """从子块提取 parent_id → 查 MySQL → 返回父块（去重+分数继承）
+
+        父块 metadata 中保留 child_ids 列表，供 IR 评测时使用子块粒度判定。
+        """
         if not child_docs:
             return []
         parent_ids = list(set(
@@ -217,11 +220,16 @@ class VectorStoreManager:
         rows = mysql_client.get_parent_chunks_by_ids(parent_ids)
         parent_map = {r["parent_id"]: r for r in rows}
 
-        parent_scores = {}
+        # 收集每个 parent 下的子块 ID 和最高分数
+        parent_children: Dict[str, List[str]] = {}
+        parent_scores: Dict[str, float] = {}
         for doc in child_docs:
             pid = doc.metadata.get("parent_id", "")
             if not pid:
                 continue
+            child_id = doc.metadata.get("id", doc.metadata.get("chunk_id", ""))
+            if child_id:
+                parent_children.setdefault(pid, []).append(child_id)
             s = doc.metadata.get("score", 0)
             if pid not in parent_scores or s > parent_scores[pid]:
                 parent_scores[pid] = s
@@ -235,6 +243,7 @@ class VectorStoreManager:
                 "doc_id": row["doc_id"], "parent_id": pid,
                 "source": row.get("source", ""), "page": row.get("page_number", ""),
                 "score": score, "source_type": "parent_child",
+                "child_ids": parent_children.get(pid, []),
             }))
         return parent_docs[:config.PARENT_CHILD_MAX_PARENTS] if parent_docs else child_docs
 

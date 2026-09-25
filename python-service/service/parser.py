@@ -1,290 +1,248 @@
 import os
-import io
+import re
+import mimetypes
 import requests
 import tempfile
 import logging
-from typing import List, Optional
-from langchain_community.document_loaders import TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+from typing import Tuple
+
 from langchain_core.documents import Document
-from PIL import Image
-import pytesseract
-from service.text_splitter import AdaptiveChunker, create_chunker
-from service.table_extractor import extract_pdf, extract_docx, extract_html
+from service.table_extractor import extract_html
 from service.cleaner import clean_documents
 from core.config import config
 
-# pdf2image 可选依赖，用于扫描件 PDF 的 OCR 兜底
-try:
-    from pdf2image import convert_from_path
-    PDF2IMAGE_AVAILABLE = True
-except ImportError:
-    PDF2IMAGE_AVAILABLE = False
-
-# 配置日志
 logger = config.logger
 
-# 全局变量，标记Tesseract是否可用
-tesseract_available = False
+# 自适应编码探测顺序
+_TXT_ENCODINGS = ['utf-8', 'utf-8-sig', 'gb18030', 'gbk', 'utf-16', 'big5']
 
-# 动态配置Tesseract路径
-def setup_tesseract():
-    """动态配置Tesseract路径，支持多种安装位置"""
-    global tesseract_available
-    # 从环境变量读取Tesseract路径
-    env_tesseract_path = os.getenv("TESSERACT_PATH")
-    possible_paths = []
 
-    # 如果环境变量设置了路径，优先使用
-    if env_tesseract_path:
-        possible_paths.append(env_tesseract_path)
+def read_text_file_safe(file_path: str) -> str:
+    """安全读取文本文件，自动探测编码，绝不抛出 UnicodeDecodeError"""
+    for enc in _TXT_ENCODINGS:
+        try:
+            with open(file_path, 'r', encoding=enc) as f:
+                return f.read()
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+    # 兜底：忽略无法解码的字节
+    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+        return f.read()
 
-    # 添加默认路径
-    possible_paths.extend([
-        r'C:/Program Files/Tesseract-OCR/tesseract.exe',  # 默认安装路径
-        r'C:/Program Files (x86)/Tesseract-OCR/tesseract.exe',  # 32位安装路径
-        r'E:/Tesseract-OCR/tesseract.exe',  # E盘安装路径
-        '/usr/bin/tesseract',  # Linux/Mac
-        '/usr/local/bin/tesseract',  # Linux/Mac alternative
-    ])
 
-    for path in possible_paths:
-        if os.path.exists(path):
-            pytesseract.pytesseract.tesseract_cmd = path
-            logger.info(f"Tesseract found at: {path}")
+# Frontmatter 正则：匹配文档开头 --- 包裹的 YAML 块
+_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
-            # 检查语言包
-            tessdata_dir = os.path.join(os.path.dirname(path), 'tessdata')
-            if os.path.exists(tessdata_dir):
-                logger.info(f"Tessdata directory: {tessdata_dir}")
-                # 检查中文语言包
-                chi_sim_path = os.path.join(tessdata_dir, 'chi_sim.traineddata')
-                eng_path = os.path.join(tessdata_dir, 'eng.traineddata')
 
-                if os.path.exists(chi_sim_path):
-                    logger.info("Chinese language pack found: chi_sim.traineddata")
-                else:
-                    logger.warning("Chinese language pack (chi_sim.traineddata) not found!")
+def _parse_frontmatter(raw_text: str) -> tuple:
+    """剥离 YAML Frontmatter，返回 (正文, frontmatter_dict 或 None)"""
+    match = _FRONTMATTER_RE.match(raw_text)
+    if not match:
+        return raw_text, None
 
-                if os.path.exists(eng_path):
-                    logger.info("English language pack found: eng.traineddata")
-                else:
-                    logger.warning("English language pack (eng.traineddata) not found!")
-            tesseract_available = True
-            return
+    content = raw_text[match.end():]
+    yaml_block = match.group(1)
 
-    logger.error("Tesseract not found in any known location!")
-    # 如果找不到，尝试使用系统PATH
+    # 尝试用 PyYAML 解析
+    props: Optional[Dict[str, Any]] = None
     try:
-        pytesseract.get_tesseract_version()
-        logger.info("Tesseract found in system PATH")
-        tesseract_available = True
-    except Exception as e:
-        logger.error(f"Tesseract not found: {e}")
-        logger.warning("Tesseract OCR not installed. Image OCR functionality will be disabled.")
-        tesseract_available = False
+        import yaml
+        props = yaml.safe_load(yaml_block)
+        if not isinstance(props, dict):
+            props = None
+    except Exception:
+        # PyYAML 未安装或解析失败，直接丢弃 frontmatter
+        pass
 
-# 初始化Tesseract
-setup_tesseract()
+    return content, props
+
+
+def parse_markdown(file_path: str) -> List[Document]:
+    """解析 Markdown 文件：安全编码读取 + Frontmatter 剥离 + 元数据规范化"""
+    raw_text = read_text_file_safe(file_path)
+    content, frontmatter = _parse_frontmatter(raw_text)
+
+    if not content.strip():
+        logger.warning(f"Markdown 文件内容为空（去除 frontmatter 后）: {file_path}")
+        return []
+
+    metadata: Dict[str, Any] = {"source": file_path, "file_type": "md"}
+    if frontmatter:
+        metadata["frontmatter"] = frontmatter
+
+    return [Document(page_content=content.strip(), metadata=metadata)]
+
 
 class DocumentParser:
     def __init__(self):
-        # 从配置管理模块读取切分配置
-        chunk_size = config.CHUNK_SIZE
-        chunk_overlap = config.CHUNK_OVERLAP
-        min_chunk_size = config.MIN_CHUNK_SIZE
-        chunk_strategy = config.CHUNK_STRATEGY
+        # 共享 OCR 引擎（RapidOCR），PDF 和独立图片共用
+        from rapidocr_onnxruntime import RapidOCR
+        self.ocr_engine = RapidOCR()
 
-        # 获取 embeddings 实例（语义切分需要）
-        embeddings = None
-        if chunk_strategy == "semantic":
-            try:
-                from core.vector_store import vector_store_manager
-                embeddings = vector_store_manager.embeddings
-            except Exception:
-                logger.warning(
-                    "Cannot access shared embeddings, "
-                    "will fall back to structural chunking"
-                )
-
-        # 使用自适应切分器
-        self.chunker = create_chunker({
-            "chunk_size": chunk_size,
-            "chunk_overlap": chunk_overlap,
-            "min_chunk_size": min_chunk_size,
-            "strategy": chunk_strategy,
-            "semantic_breakpoint_type": config.SEMANTIC_BREAKPOINT_TYPE,
-            "semantic_breakpoint_amount": config.SEMANTIC_BREAKPOINT_AMOUNT,
-            "semantic_buffer_size": config.SEMANTIC_BUFFER_SIZE,
-        }, embeddings=embeddings)
-
-        # 父子块切分器（父块用语义切分，需要 embeddings）
-        from service.parent_child_chunker import ParentChildChunker
-        self.parent_child_chunker = ParentChildChunker(
-            embeddings=embeddings,
-            child_chunk_size=config.CHILD_CHUNK_SIZE,
-            child_chunk_overlap=config.CHILD_CHUNK_OVERLAP,
+        # 增强型 PDF 解析器
+        from service.enhanced_pdf_parser import EnhancedPDFParser
+        self.pdf_parser = EnhancedPDFParser(
+            ocr_engine=self.ocr_engine,
+            ocr_threshold=30,
         )
 
-        logger.info(f"DocumentParser initialized with strategy: {chunk_strategy}, chunk_size: {chunk_size}")
+        # 增强型 DOCX 解析器
+        from service.enhanced_docx_parser import EnhancedDocxParser
+        self.docx_parser = EnhancedDocxParser()
 
-    def parse_parent_child(self, file_path: str):
-        """父子块模式：返回 (parent_docs, child_docs)"""
-        raw_docs = self.parse(file_path, skip_chunk=True)
-        return self.parent_child_chunker.split_documents(raw_docs)
+        # 父子块切分器（唯一的切分入口）
+        embeddings = None
+        try:
+            from core.vector_store import vector_store_manager
+            embeddings = vector_store_manager.embeddings
+        except Exception:
+            logger.warning("Cannot access shared embeddings, will use recursive fallback")
+
+        from service.parent_child_chunker import ParentChildChunker
+        self.chunker = ParentChildChunker(
+            embeddings=embeddings,
+            parent_chunk_size=config.CHUNK_SIZE,
+            parent_chunk_overlap=config.CHUNK_OVERLAP,
+            child_chunk_size=config.CHILD_CHUNK_SIZE,
+            child_chunk_overlap=config.CHILD_CHUNK_OVERLAP,
+            semantic_breakpoint_type=config.SEMANTIC_BREAKPOINT_TYPE,
+            semantic_breakpoint_amount=config.SEMANTIC_BREAKPOINT_AMOUNT,
+            semantic_buffer_size=config.SEMANTIC_BUFFER_SIZE,
+        )
+
+        logger.info(f"DocumentParser initialized with chunk_size={config.CHUNK_SIZE}, child_size={config.CHILD_CHUNK_SIZE}")
 
     # =========================================================================
-    # OCR 相关方法
+    # 独立图片 OCR（使用 RapidOCR）
     # =========================================================================
-
-    LANG_CONFIGS = ['chi_sim+eng', 'chi_sim', 'eng', 'chi_tra+eng']
-    OCR_MIN_TEXT_LENGTH = 50  # 单页少于这些字符视为空白页
 
     def _ocr_image(self, image_path: str) -> List[Document]:
-        """对单张图片执行 OCR，返回文档列表"""
+        """对单张图片执行 OCR（含 EXIF 扶正 + 色彩标准化 + 超大图缩放）"""
         try:
+            from PIL import Image, ImageOps
             logger.info(f"Processing image file: {image_path}")
 
-            if not tesseract_available:
-                logger.warning("Tesseract OCR is not available")
-                return [Document(
-                    page_content="图片OCR处理失败: Tesseract OCR未安装",
-                    metadata={"source": image_path, "page": 1,
-                              "file_type": "image", "error": "Tesseract not available"}
-                )]
+            img = Image.open(image_path)
 
-            image = Image.open(image_path)
-            ocr_text, ocr_errors = self._ocr_from_image(image)
+            # 1. EXIF 姿态自动校正（手机侧拍/倒拍）
+            img = ImageOps.exif_transpose(img)
 
-            if not ocr_text or not ocr_text.strip():
-                ocr_text = "图片中未识别到文字"
+            # 2. 色彩模式标准化（RGBA/P → RGB）
+            if img.mode in ("RGBA", "P", "LA"):
+                img = img.convert("RGB")
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+
+            # 3. 超大图自适应降采样（防 OOM）
+            max_dimension = 2560
+            if max(img.size) > max_dimension:
+                img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+                logger.info(f"Resized image to {img.size}")
+
+            result, _ = self.ocr_engine(img)
+
+            if result:
+                text = "\n".join([line[1] for line in result])
+            else:
+                text = "图片中未识别到文字"
                 logger.warning("No text detected in image")
 
             return [Document(
-                page_content=ocr_text,
-                metadata={
-                    "source": image_path, "page": 1, "file_type": "image",
-                    "ocr_errors": ocr_errors if ocr_errors else None,
-                }
+                page_content=text,
+                metadata={"source": image_path, "page": 1, "file_type": "image"},
             )]
         except Exception as e:
             logger.error(f"Failed to OCR image {image_path}: {e}")
             return [Document(
                 page_content=f"图片OCR处理失败: {str(e)}",
                 metadata={"source": image_path, "page": 1,
-                          "file_type": "image", "error": str(e)}
+                          "file_type": "image", "error": str(e)},
             )]
 
-    def _ocr_from_image(self, image: Image.Image) -> tuple:
-        """对 PIL Image 执行 OCR，返回 (text, errors)"""
-        ocr_text = ""
-        ocr_errors = []
+    # =========================================================================
+    # 表格文件解析（CSV / Excel）
+    # =========================================================================
 
-        # 预处理：转灰度
-        if image.mode != 'L':
-            image = image.convert('L')
+    def _parse_spreadsheet(self, file_path: str) -> List[Document]:
+        """解析表格文件：CSV / XLSX / XLS → Markdown Table"""
+        import pandas as pd
 
-        # 预处理：缩放到合理尺寸
-        max_size = 2000
-        if max(image.size) > max_size:
-            ratio = max_size / max(image.size)
-            new_size = tuple(int(dim * ratio) for dim in image.size)
-            image = image.resize(new_size, Image.Resampling.LANCZOS)
-            logger.info(f"Resized image to {new_size}")
+        ext = os.path.splitext(file_path)[1].lower()
 
-        for lang in self.LANG_CONFIGS:
-            try:
-                logger.info(f"Trying OCR with language: {lang}")
-                text = pytesseract.image_to_string(
-                    image, lang=lang, config='--psm 3 --oem 3'
-                )
-                if text and text.strip():
-                    ocr_text = text.strip()
-                    logger.info(
-                        f"OCR successful with {lang}, "
-                        f"text length: {len(ocr_text)}"
-                    )
-                    break
-                else:
-                    logger.warning(f"No text detected with: {lang}")
-            except Exception as e:
-                ocr_errors.append(f"{lang}: {e}")
-                logger.warning(f"OCR {lang} failed: {e}")
+        if ext == '.csv':
+            return self._parse_csv(file_path)
+        else:
+            return self._parse_excel(file_path)
 
-        if not ocr_text:
-            try:
-                logger.info("Trying OCR with default settings")
-                ocr_text = pytesseract.image_to_string(image).strip()
-            except Exception as e:
-                logger.error(f"Default OCR failed: {e}")
+    def _parse_csv(self, file_path: str) -> List[Document]:
+        """CSV → 单个 Markdown Table Document"""
+        import pandas as pd
 
-        return ocr_text, ocr_errors
-
-    def _is_scanned_pdf(self, documents: List[Document]) -> bool:
-        """判断 PDF 是否为扫描件（图片型 PDF，PyPDFLoader 拿不到文本）
-
-        规则：超过半数页面文本量 < OCR_MIN_TEXT_LENGTH 且总文本 < 200 字符
-        """
-        if not documents:
-            return True
-
-        total_text = "".join(d.page_content for d in documents)
-        blank_pages = sum(
-            1 for d in documents if len(d.page_content.strip()) < self.OCR_MIN_TEXT_LENGTH
-        )
-        blank_ratio = blank_pages / len(documents)
-
-        return blank_ratio > 0.5 and len(total_text) < 200
-
-    def _ocr_pdf(self, pdf_path: str) -> Optional[List[Document]]:
-        """将 PDF 逐页转为图片后 OCR，作为扫描件兜底"""
-        if not tesseract_available:
-            logger.warning("Tesseract not available, cannot OCR PDF")
-            return None
-
-        if not PDF2IMAGE_AVAILABLE:
-            logger.warning(
-                "pdf2image not installed, cannot OCR scanned PDF. "
-                "Install: pip install pdf2image && apt install poppler-utils"
-            )
-            return None
-
+        # 自适应编码读取
+        text = read_text_file_safe(file_path)
+        from io import StringIO
         try:
-            logger.info(f"Converting PDF pages to images for OCR: {pdf_path}")
-            images = convert_from_path(pdf_path, dpi=200)
-            logger.info(f"PDF has {len(images)} pages")
-        except Exception as e:
-            logger.error(f"Failed to convert PDF to images: {e}")
-            return None
+            df = pd.read_csv(StringIO(text))
+        except Exception:
+            # 兜底：尝试不同分隔符
+            df = pd.read_csv(StringIO(text), sep='\t')
 
+        if df.empty:
+            logger.warning(f"CSV 文件为空: {file_path}")
+            return []
+
+        md_table = df.to_markdown(index=False)
+        return [Document(
+            page_content=md_table,
+            metadata={"source": file_path, "file_type": "csv", "has_table": True},
+        )]
+
+    def _parse_excel(self, file_path: str) -> List[Document]:
+        """Excel → 每个 Sheet 一个 Markdown Table Document"""
+        import pandas as pd
+
+        xls = pd.ExcelFile(file_path)
         documents = []
-        for i, image in enumerate(images):
-            logger.info(f"OCR page {i+1}/{len(images)}")
-            ocr_text, ocr_errors = self._ocr_from_image(image)
-            if not ocr_text or not ocr_text.strip():
-                ocr_text = f"第{i+1}页未识别到文字"
+
+        for sheet_name in xls.sheet_names:
+            df = pd.read_excel(xls, sheet_name=sheet_name)
+            if df.empty:
+                logger.info(f"跳过空 Sheet: {sheet_name}")
+                continue
+
+            md_content = f"### Sheet: {sheet_name}\n\n" + df.to_markdown(index=False)
             documents.append(Document(
-                page_content=ocr_text,
+                page_content=md_content,
                 metadata={
-                    "source": pdf_path, "page": i + 1,
-                    "file_type": "scanned_pdf",
-                    "ocr_errors": ocr_errors if ocr_errors else None,
-                }
+                    "source": file_path,
+                    "sheet_name": sheet_name,
+                    "file_type": "excel",
+                    "has_table": True,
+                },
             ))
 
-        logger.info(f"Scanned PDF OCR complete: {len(documents)} pages")
+        if not documents:
+            logger.warning(f"Excel 所有 Sheet 均为空: {file_path}")
+
         return documents
 
-    def parse(self, file_path: str, skip_chunk: bool = False) -> List[Document]:
+    # =========================================================================
+    # 主解析入口
+    # =========================================================================
+
+    def parse(self, file_path: str) -> Tuple[List[Document], List[Document]]:
         """
-        根据文件扩展名选择合适的加载器解析文档，并切分文本。
+        根据文件扩展名选择合适的加载器解析文档，然后统一执行父子块切分。
         支持本地路径和 HTTP/HTTPS URL。
-        skip_chunk=True 时只加载不切分，供父子块模式复用。
+
+        Returns:
+            (parent_docs, child_docs)
         """
-        # 检测是否为 URL(支持带或不带协议头)
-        is_url = file_path.startswith(('http://', 'https://')) or \
-                 (not os.path.exists(file_path) and
-                  ('clouddn.com' in file_path or 'aliyuncs.com' in file_path or '/' in file_path))
+        parsed = urlparse(file_path)
+        is_url = parsed.scheme in ('http', 'https')
         temp_file = None
 
         try:
@@ -293,40 +251,14 @@ class DocumentParser:
             # 如果是 URL，先下载到临时文件
             if is_url:
                 try:
-                    # 如果没有协议头，添加 https://
-                    download_url = file_path
-                    if not download_url.startswith(('http://', 'https://')):
-                        download_url = 'https://' + download_url
-
-                    response = requests.get(download_url, stream=True, timeout=30)
+                    response = requests.get(file_path, stream=True, timeout=30)
                     response.raise_for_status()
 
-                    # 推断扩展名，优先从 URL 获取，如果没有则尝试从 Content-Type 或 Content-Disposition 获取
-                    # 简单起见，这里假设 URL 包含扩展名
-                    ext = os.path.splitext(file_path)[1].lower()
+                    # 推断扩展名：优先从 URL 路径取，否则从 Content-Type 推导
+                    ext = os.path.splitext(parsed.path)[1].lower()
                     if not ext:
-                        # 尝试从 Content-Type 推断
-                        content_type = response.headers.get('Content-Type', '').lower()
-                        if 'pdf' in content_type:
-                            ext = '.pdf'
-                        elif 'word' in content_type:
-                            ext = '.docx'
-                        elif 'markdown' in content_type:
-                            ext = '.md'
-                        elif 'image' in content_type:
-                            # 图片类型
-                            if 'png' in content_type:
-                                ext = '.png'
-                            elif 'jpeg' in content_type or 'jpg' in content_type:
-                                ext = '.jpg'
-                            elif 'gif' in content_type:
-                                ext = '.gif'
-                            elif 'bmp' in content_type:
-                                ext = '.bmp'
-                            else:
-                                ext = '.png'  # 默认使用png
-                        else:
-                            ext = '.txt'
+                        content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
+                        ext = mimetypes.guess_extension(content_type) or '.txt'
 
                     temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
                     for chunk in response.iter_content(chunk_size=8192):
@@ -342,32 +274,25 @@ class DocumentParser:
             ext = os.path.splitext(target_path)[1].lower()
 
             if ext == '.pdf':
-                if config.ENABLE_TABLE_EXTRACTION:
-                    documents = extract_pdf(target_path)
-                else:
-                    from langchain_community.document_loaders import PyPDFLoader
-                    documents = PyPDFLoader(target_path).load()
-                # 扫描件 PDF 兜底：对图片型 PDF（无文本层）走 OCR
-                if self._is_scanned_pdf(documents):
-                    logger.info(f"Detected scanned PDF, falling back to OCR: {target_path}")
-                    ocr_docs = self._ocr_pdf(target_path)
-                    if ocr_docs:
-                        documents = ocr_docs
+                documents = self.pdf_parser.parse(target_path)
             elif ext == '.docx':
-                if config.ENABLE_TABLE_EXTRACTION:
-                    documents = extract_docx(target_path)
-                else:
-                    from langchain_community.document_loaders import Docx2txtLoader
-                    documents = Docx2txtLoader(target_path).load()
+                documents = self.docx_parser.parse(target_path)
             elif ext == '.txt':
-                loader = TextLoader(target_path, encoding='utf-8')
-                documents = loader.load()
+                text = read_text_file_safe(target_path)
+                if not text.strip():
+                    logger.warning(f"文件内容为空: {target_path}")
+                    return [], []
+                documents = [Document(
+                    page_content=text,
+                    metadata={"source": target_path, "file_type": "txt"},
+                )]
             elif ext == '.md':
-                loader = TextLoader(target_path, encoding='utf-8')
-                documents = loader.load()
+                documents = parse_markdown(target_path)
             elif ext in ['.html', '.htm']:
                 documents = extract_html(target_path)
-            elif ext in ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tiff', '.tif']:
+            elif ext in ['.xlsx', '.xls', '.csv']:
+                documents = self._parse_spreadsheet(target_path)
+            elif ext in ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tiff', '.tif', '.webp']:
                 documents = self._ocr_image(target_path)
             else:
                 raise ValueError(f"Unsupported file type: {ext}")
@@ -376,17 +301,13 @@ class DocumentParser:
             if config.ENABLE_CLEANING:
                 documents = clean_documents(documents)
 
-            # 使用自适应切分器进行文档切分
-            if skip_chunk:
-                return documents
-            chunks = self.chunker.split_documents(documents)
-            return chunks
+            # 统一父子块切分
+            return self.chunker.split_documents(documents)
 
         finally:
             # 清理临时文件
             if temp_file and os.path.exists(temp_file.name):
                 try:
                     os.unlink(temp_file.name)
-                except Exception:
+                except OSError:
                     pass
-

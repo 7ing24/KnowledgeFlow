@@ -304,15 +304,71 @@ class CohereReranker(BaseReranker):
             ]
 
 
+class DashScopeReranker(BaseReranker):
+    """使用 DashScope GTE-rerank 模型进行重排序（云端 API）"""
+
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
+        from core.config import config as app_config
+        self.api_key = api_key or app_config.DASHSCOPE_API_KEY
+        self.model = model or app_config.RERANK_MODEL
+        if not self.api_key:
+            logger.warning("DASHSCOPE_API_KEY not set, DashScope Reranker will not work")
+
+    def rerank(
+        self,
+        query: str,
+        documents: List[Document],
+        top_k: int = 3
+    ) -> List[RerankerResult]:
+        if not documents:
+            return []
+
+        if not self.api_key:
+            logger.warning("DashScope API key missing, returning original order")
+            return [RerankerResult(doc, 1.0, i) for i, doc in enumerate(documents[:top_k])]
+
+        try:
+            from dashscope import TextReRank
+
+            response = TextReRank.call(
+                model=self.model,
+                query=query,
+                documents=[doc.page_content for doc in documents],
+                top_n=top_k,
+                return_documents=False,
+                api_key=self.api_key,
+            )
+
+            if response.status_code != 200:
+                logger.error(f"DashScope rerank failed: {response.code} - {response.message}")
+                return [RerankerResult(doc, 1.0, i) for i, doc in enumerate(documents[:top_k])]
+
+            results = []
+            for r in response.output.results:
+                results.append(RerankerResult(
+                    document=documents[r.index],
+                    score=r.relevance_score,
+                    original_index=r.index,
+                ))
+
+            logger.info(f"DashScope reranked {len(results)} documents, model={self.model}, "
+                        f"scores={[round(r.score, 4) for r in results]}")
+            return results
+
+        except Exception as e:
+            logger.error(f"DashScope reranking failed: {e}")
+            return [RerankerResult(doc, 1.0, i) for i, doc in enumerate(documents[:top_k])]
+
+
 def create_reranker(
-    reranker_type: str = "bge",
+    reranker_type: str = "dashscope",
     config: Optional[Dict[str, Any]] = None
 ) -> BaseReranker:
     """
     创建Reranker实例的工厂函数
 
     Args:
-        reranker_type: Reranker类型，可选 'bge', 'cohere', 'simple'
+        reranker_type: Reranker类型，可选 'dashscope', 'bge', 'cohere', 'simple'
         config: 配置字典
 
     Returns:
@@ -320,7 +376,12 @@ def create_reranker(
     """
     config = config or {}
 
-    if reranker_type == "bge":
+    if reranker_type == "dashscope":
+        return DashScopeReranker(
+            api_key=config.get("api_key"),
+            model=config.get("model"),
+        )
+    elif reranker_type == "bge":
         return BGEReranker(
             model_name=config.get("model_name", "BAAI/bge-reranker-base"),
             use_fp16=config.get("use_fp16", True),
@@ -336,8 +397,8 @@ def create_reranker(
             alpha=config.get("alpha", 0.5)
         )
     else:
-        logger.warning(f"Unknown reranker type '{reranker_type}', using simple reranker")
-        return SimpleReranker()
+        logger.warning(f"Unknown reranker type '{reranker_type}', using dashscope reranker")
+        return DashScopeReranker()
 
 
 class HybridReranker(BaseReranker):

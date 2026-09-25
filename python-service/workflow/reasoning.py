@@ -202,24 +202,19 @@ class ReasoningAgent:
 
     def _decompose_question(self, question: str) -> List[str]:
         """将复杂问题分解为子问题"""
-        if not self.llm_service.llm:
+        from core.config import config
+        if not config.DASHSCOPE_API_KEY:
             return [question]
 
-        from langchain_core.prompts import PromptTemplate
-        from langchain_core.output_parsers import StrOutputParser
-
-        prompt = PromptTemplate.from_template(
-            """请将以下复杂问题分解为 2-4 个简单的子问题，便于逐个检索和推理。
-
-问题：{question}
-
-请以 JSON 数组格式输出子问题列表，例如：["子问题1", "子问题2"]
-只输出 JSON 数组，不要其他内容。"""
+        prompt = (
+            "请将以下复杂问题分解为 2-4 个简单的子问题，便于逐个检索和推理。\n\n"
+            f"问题：{question}\n\n"
+            '请以 JSON 数组格式输出子问题列表，例如：["子问题1", "子问题2"]\n'
+            "只输出 JSON 数组，不要其他内容。"
         )
 
         try:
-            chain = prompt | self.llm_service.llm | StrOutputParser()
-            response = chain.invoke({"question": question}).strip()
+            response = self.llm_service.generate(prompt).strip()
 
             # 处理可能的 markdown 代码块
             if response.startswith("```"):
@@ -285,7 +280,8 @@ class ReasoningAgent:
 
     def _reason_sub_question(self, question: str, docs: list, context: str) -> str:
         """对单个子问题进行推理"""
-        if not self.llm_service.llm:
+        from core.config import config
+        if not config.DASHSCOPE_API_KEY:
             return "无法推理（LLM 不可用）"
 
         doc_text = "\n".join([
@@ -294,32 +290,19 @@ class ReasoningAgent:
             for doc in docs
         ]) if docs else "（无相关文档）"
 
-        from langchain_core.prompts import PromptTemplate
-        from langchain_core.output_parsers import StrOutputParser
-
-        prompt = PromptTemplate.from_template(
-            """基于以下参考资料，回答子问题。
-
-参考资料：
-{doc_text}
-
-对话上下文：{context}
-
-子问题：{question}
-
-请给出简洁准确的回答。"""
+        prompt = (
+            "基于以下参考资料，回答子问题。\n\n"
+            f"参考资料：\n{doc_text}\n\n"
+            f"对话上下文：{context or '无'}\n\n"
+            f"子问题：{question}\n\n"
+            "请给出简洁准确的回答。"
         )
-
-        chain = prompt | self.llm_service.llm | StrOutputParser()
-        return chain.invoke({
-            "doc_text": doc_text,
-            "context": context or "无",
-            "question": question
-        }).strip()
+        return self.llm_service.generate(prompt).strip()
 
     def _synthesize_answer(self, original_question: str, reasoning_steps: list) -> str:
         """汇总推理结果，生成最终答案"""
-        if not self.llm_service.llm:
+        from core.config import config
+        if not config.DASHSCOPE_API_KEY:
             return "\n\n".join([step["reasoning"] for step in reasoning_steps])
 
         steps_text = "\n".join([
@@ -327,22 +310,10 @@ class ReasoningAgent:
             for step in reasoning_steps
         ])
 
-        from langchain_core.prompts import PromptTemplate
-        from langchain_core.output_parsers import StrOutputParser
-
-        prompt = PromptTemplate.from_template(
-            """基于以下分步推理结果，回答用户的原始问题。
-
-分步推理：
-{steps_text}
-
-原始问题：{original_question}
-
-请给出完整、准确、结构化的回答。"""
+        prompt = (
+            "基于以下分步推理结果，回答用户的原始问题。\n\n"
+            f"分步推理：\n{steps_text}\n\n"
+            f"原始问题：{original_question}\n\n"
+            "请给出完整、准确、结构化的回答。"
         )
-
-        chain = prompt | self.llm_service.llm | StrOutputParser()
-        return chain.invoke({
-            "steps_text": steps_text,
-            "original_question": original_question
-        }).strip()
+        return self.llm_service.generate(prompt).strip()

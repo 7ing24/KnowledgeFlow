@@ -689,8 +689,8 @@ class AgentOrchestrator:
                             results: Dict[str, Dict[str, Any]]) -> Generator[str, None, None]:
         """流式合成最终答案"""
         prompt = self._build_synthesis_prompt(original_question, results)
-        if self.llm_service and self.llm_service.llm:
-            for chunk in self.llm_service.llm.stream(prompt):
+        if self.llm_service:
+            for chunk in self.llm_service.generate(prompt, stream=True):
                 yield chunk
 
     def _synthesize(

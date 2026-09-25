@@ -190,6 +190,7 @@ class KnowledgeBaseMilvusManager(MilvusStore):
                     continue
                 seen.add(content)
                 docs.append(Document(page_content=content, metadata={
+                    "id": entity.get("id", hit.get("id", "")),
                     "doc_id": entity.get("doc_id"),
                     "chunk_index": entity.get("chunk_index"),
                     "source": entity.get("source", ""),
@@ -199,7 +200,7 @@ class KnowledgeBaseMilvusManager(MilvusStore):
                     "parent_id": entity.get("parent_id", ""),
                     "score": hit["distance"], "source_type": "hybrid",
                 }))
-        return docs[:top_k]
+        return docs
 
     def _dense_search_only(self, dense_vector, filter_expr, top_k):
         results = self._search(
@@ -214,6 +215,7 @@ class KnowledgeBaseMilvusManager(MilvusStore):
             for hit in results[0]:
                 entity = hit["entity"]
                 docs.append(Document(page_content=entity.get("content", ""), metadata={
+                    "id": entity.get("id", hit.get("id", "")),
                     "doc_id": entity.get("doc_id"),
                     "chunk_index": entity.get("chunk_index"),
                     "source": entity.get("source", ""),
@@ -223,7 +225,7 @@ class KnowledgeBaseMilvusManager(MilvusStore):
                     "parent_id": entity.get("parent_id", ""),
                     "score": hit["distance"], "source_type": "dense",
                 }))
-        return docs[:top_k]
+        return docs
 
     # =========================================================================
     # 删除

@@ -62,7 +62,7 @@ class InspectionAgent:
 
         try:
             if inspection_type == "duplicate":
-                return self._check_duplicate_docs()
+                return self._check_duplicate_chunks()
 
             elif inspection_type == "low_quality":
                 return self._check_low_quality_chunks()
@@ -130,57 +130,122 @@ class InspectionAgent:
                 "content": str(e)
             })
 
-    def _check_duplicate_docs(self) -> Dict[str, Any]:
-        """检测重复文档"""
-        try:
-            # 查询重复文档（文档名相同）
-            query = """
-                SELECT d1.id as doc1_id, d1.doc_name as doc1_title,
-                       d2.id as doc2_id, d2.doc_name as doc2_title,
-                       d1.create_time as created_at
-                FROM knowledge_doc d1
-                JOIN knowledge_doc d2 ON d1.doc_name = d2.doc_name AND d1.id < d2.id
-                WHERE d1.status = 'COMPLETED' AND d2.status = 'COMPLETED'
-                LIMIT 20
-            """
-            duplicates = mysql_client.fetch_all(query) or []
+    def _check_duplicate_chunks(self, similarity_threshold: float = 0.90) -> Dict[str, Any]:
+        """基于语义相似度检测重复 chunk
 
-            if not duplicates:
+        对所有 chunk 做 embedding，计算两两余弦相似度，
+        超过阈值的判定为重复，再聚合到文档维度展示。
+        """
+        try:
+            import numpy as np
+
+            # 查询所有 chunk
+            chunks_query = """
+                SELECT id, doc_id, chunk_text, chunk_index
+                FROM knowledge_chunk
+                WHERE chunk_text IS NOT NULL AND TRIM(chunk_text) != ''
+                ORDER BY doc_id, chunk_index
+            """
+            chunks = mysql_client.fetch_all(chunks_query) or []
+
+            if len(chunks) < 2:
                 return {
-                    "answer": "✅ 重复文档检测完成\n\n未发现明显的重复文档，知识库文档唯一性良好。",
-                    "sources": [],
-                    "has_sources": False,
+                    "answer": "✅ 重复检测完成\n\n知识片段数量不足，无需检测重复。",
+                    "sources": [], "has_sources": False,
                     "task_type": "knowledge_inspection",
                     "inspection_type": "duplicate",
                     "data": {"duplicates": [], "count": 0}
                 }
 
-            duplicate_list = []
-            for dup in duplicates:
-                duplicate_list.append({
-                    "doc1_id": dup.get("doc1_id"),
-                    "doc1_title": dup.get("doc1_title"),
-                    "doc2_id": dup.get("doc2_id"),
-                    "doc2_title": dup.get("doc2_title"),
-                })
+            # 查询文档名映射
+            doc_ids = list({c["doc_id"] for c in chunks})
+            placeholders = ",".join(["%s"] * len(doc_ids))
+            docs_query = f"SELECT id, doc_name FROM knowledge_doc WHERE id IN ({placeholders})"
+            docs = mysql_client.fetch_all(docs_query, doc_ids) or []
+            doc_name_map = {d["id"]: d.get("doc_name", "") for d in docs}
 
-            fallback_answer = f"""⚠️ 发现 {len(duplicates)} 对可能重复的文档：
+            texts = [c["chunk_text"] for c in chunks]
 
-"""
-            for i, dup in enumerate(duplicate_list[:5], 1):
-                fallback_answer += f"{i}. 《{dup['doc1_title']}》 与 《{dup['doc2_title']}》\n"
-            if len(duplicate_list) > 5:
-                fallback_answer += f"\n... 还有 {len(duplicate_list) - 5} 对重复文档未显示"
+            # 获取 embeddings
+            try:
+                from core.vector_store import vector_store_manager
+                embeddings = vector_store_manager.embeddings
+            except Exception as e:
+                logger.warning(f"无法获取 embeddings: {e}")
+                return {
+                    "answer": "重复检测失败：无法获取 embedding 模型。",
+                    "sources": [], "has_sources": False,
+                    "task_type": "knowledge_inspection", "inspection_type": "duplicate",
+                    "error": True
+                }
+
+            vectors = embeddings.embed_documents(texts)
+            vec_matrix = np.array(vectors, dtype=np.float32)
+
+            # 归一化 + 余弦相似度矩阵
+            norms = np.linalg.norm(vec_matrix, axis=1, keepdims=True)
+            norms = np.where(norms == 0, 1, norms)
+            normed = vec_matrix / norms
+            sim_matrix = np.dot(normed, normed.T)
+
+            # 找出相似度 ≥ 阈值的 chunk 对（排除同文档自身）
+            duplicate_chunks = []
+            n = len(chunks)
+            for i in range(n):
+                for j in range(i + 1, n):
+                    if chunks[i]["doc_id"] == chunks[j]["doc_id"]:
+                        continue  # 跳过同文档内的 chunk
+                    sim = float(sim_matrix[i, j])
+                    if sim >= similarity_threshold:
+                        duplicate_chunks.append({
+                            "chunk1_id": chunks[i]["id"],
+                            "chunk1_doc": doc_name_map.get(chunks[i]["doc_id"], ""),
+                            "chunk1_preview": texts[i][:80],
+                            "chunk2_id": chunks[j]["id"],
+                            "chunk2_doc": doc_name_map.get(chunks[j]["doc_id"], ""),
+                            "chunk2_preview": texts[j][:80],
+                            "similarity": round(sim, 4),
+                        })
+
+            duplicate_chunks.sort(key=lambda x: x["similarity"], reverse=True)
+
+            # 聚合到文档维度
+            doc_pairs = {}
+            for dup in duplicate_chunks:
+                key = tuple(sorted([dup["chunk1_doc"], dup["chunk2_doc"]]))
+                if key not in doc_pairs:
+                    doc_pairs[key] = {"doc1": key[0], "doc2": key[1], "chunk_pairs": 0, "max_similarity": 0}
+                doc_pairs[key]["chunk_pairs"] += 1
+                doc_pairs[key]["max_similarity"] = max(doc_pairs[key]["max_similarity"], dup["similarity"])
+
+            doc_pair_list = sorted(doc_pairs.values(), key=lambda x: x["chunk_pairs"], reverse=True)
+
+            if not duplicate_chunks:
+                return {
+                    "answer": "✅ 重复检测完成\n\n未发现语义相似的重复知识片段。",
+                    "sources": [], "has_sources": False,
+                    "task_type": "knowledge_inspection",
+                    "inspection_type": "duplicate",
+                    "data": {"duplicates": [], "count": 0}
+                }
+
+            fallback_answer = f"⚠️ 发现 {len(duplicate_chunks)} 对重复知识片段（相似度 ≥ {similarity_threshold}），涉及 {len(doc_pair_list)} 对文档：\n\n"
+            for i, pair in enumerate(doc_pair_list[:5], 1):
+                fallback_answer += f"{i}. 《{pair['doc1']}》 与 《{pair['doc2']}》：{pair['chunk_pairs']} 对重复片段（最高相似度: {pair['max_similarity']}）\n"
+            if len(doc_pair_list) > 5:
+                fallback_answer += f"\n... 还有 {len(doc_pair_list) - 5} 对文档未显示"
             fallback_answer += "\n\n建议：请管理员核实这些文档是否真的重复，决定是否合并或删除。"
 
-            prompt = f"""你是知识库巡检专家。以下是 SQL 检测到的重复文档（文档名完全相同的配对）：
+            prompt = f"""你是知识库巡检专家。以下是基于语义相似度检测到的重复知识片段（chunk 相似度 ≥ {similarity_threshold}）：
 
-{json.dumps(duplicate_list, ensure_ascii=False)}
+重复片段总数：{len(duplicate_chunks)} 对，涉及 {len(doc_pair_list)} 对文档。
+文档维度汇总：
+{json.dumps(doc_pair_list[:10], ensure_ascii=False)}
 
-请生成一份简洁的重复文档巡检报告，包含：
-1. 重复文档总数和清单
-2. 重复文档可能造成的问题
-3. 具体的处理建议（合并/删除/保留）
+请生成一份简洁的重复知识巡检报告，包含：
+1. 重复片段总数和涉及的文档对
+2. 重复片段可能造成的问题（检索冗余、答案矛盾等）
+3. 具体的处理建议（合并文档/删除重复片段/保留）
 
 直接给出报告内容，不要添加任何说明性开头。"""
 
@@ -188,18 +253,21 @@ class InspectionAgent:
 
             return {
                 "answer": answer,
-                "sources": [],
-                "has_sources": False,
+                "sources": [], "has_sources": False,
                 "task_type": "knowledge_inspection",
                 "inspection_type": "duplicate",
-                "data": {"duplicates": duplicate_list, "count": len(duplicate_list)}
+                "data": {
+                    "duplicate_chunks": duplicate_chunks[:50],
+                    "doc_pairs": doc_pair_list,
+                    "chunk_count": len(duplicate_chunks),
+                    "doc_pair_count": len(doc_pair_list),
+                }
             }
         except Exception as e:
             logger.error(f"[InspectionAgent] Duplicate check error: {str(e)}")
             return {
-                "answer": "重复文档检测失败，请稍后重试。",
-                "sources": [],
-                "has_sources": False,
+                "answer": "重复检测失败，请稍后重试。",
+                "sources": [], "has_sources": False,
                 "task_type": "knowledge_inspection",
                 "inspection_type": "duplicate",
                 "error": True
@@ -442,7 +510,7 @@ class InspectionAgent:
         """执行完整巡检"""
         try:
             # 获取各项巡检结果
-            duplicate_result = self._check_duplicate_docs()
+            duplicate_result = self._check_duplicate_chunks()
             low_quality_result = self._check_low_quality_chunks()
             stale_result = self._check_stale_knowledge()
             unpopular_result = self._check_unpopular_docs()
@@ -514,7 +582,7 @@ class InspectionAgent:
         return {
             "available_inspections": self.inspection_types,
             "usage": {
-                "duplicate": "检测标题相同的重复文档",
+                "duplicate": "基于 chunk 语义相似度检测重复知识片段",
                 "low_quality": "检测内容过短或过长的片段",
                 "stale": "检测30天以上未更新的文档",
                 "unpopular": "检测7天内无人访问的文档",

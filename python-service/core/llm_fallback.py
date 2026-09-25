@@ -334,7 +334,7 @@ class LLMFallbackHandler:
     def _wrap_fallback(self, fallback_text: str, scene: str) -> Any:
         """将降级文案包装成与正常返回值兼容的格式
 
-        对于 _dashscope_generate：返回 (text, TokenCallback())
+        对于 generate：返回 (text, TokenCallback())
         对于其他方法：直接返回字符串
         """
         if scene in ("generation", "title", "chitchat", "summary",

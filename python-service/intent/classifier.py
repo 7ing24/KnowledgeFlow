@@ -143,7 +143,7 @@ class IntentClassifier:
             IntentResult: 意图识别结果
         """
         # 优先使用LLM进行意图识别
-        if self.llm_service and self.llm_service.llm:
+        if self.llm_service:
             try:
                 result = self._classify_with_llm(input_text, is_admin)
                 if result:
@@ -156,37 +156,23 @@ class IntentClassifier:
 
     def _classify_with_llm(self, input_text: str, is_admin: bool = False) -> Optional[IntentResult]:
         """使用LLM进行意图识别"""
-        from langchain_core.prompts import PromptTemplate
-        from langchain_core.output_parsers import StrOutputParser
-
-        # 构建意图识别的prompt
-        intent_prompt = PromptTemplate.from_template(
-            """
-你是一个意图识别系统。请分析用户输入，判断其意图类型。
-
-用户输入：{input_text}
-是否管理员：{is_admin}
-
-可选的意图类型：
-1. chitchat - 闲聊（问候、告别、日常聊天、情感表达、身份询问等）
-2. knowledge_qa - 知识问答（技术问题、概念解释、方法步骤、比较分析等）
-3. admin_operation - 管理操作（后台管理、数据统计、运营分析、知识巡检等，需要管理员权限）
-4. identity_query - 身份查询（询问系统身份、名称等）
-5. unknown - 无法确定
-
-请返回JSON格式：
-{{"intent": "意图类型", "confidence": 0.0-1.0, "reasoning": "判断理由"}}
-
-只返回JSON，不要其他内容。
-"""
+        prompt = (
+            "你是一个意图识别系统。请分析用户输入，判断其意图类型。\n\n"
+            f"用户输入：{input_text}\n"
+            f"是否管理员：{'是' if is_admin else '否'}\n\n"
+            "可选的意图类型：\n"
+            "1. chitchat - 闲聊（问候、告别、日常聊天、情感表达、身份询问等）\n"
+            "2. knowledge_qa - 知识问答（技术问题、概念解释、方法步骤、比较分析等）\n"
+            "3. admin_operation - 管理操作（后台管理、数据统计、运营分析、知识巡检等，需要管理员权限）\n"
+            "4. identity_query - 身份查询（询问系统身份、名称等）\n"
+            "5. unknown - 无法确定\n\n"
+            '请返回JSON格式：\n'
+            '{"intent": "意图类型", "confidence": 0.0-1.0, "reasoning": "判断理由"}\n\n'
+            "只返回JSON，不要其他内容。"
         )
 
         try:
-            chain = intent_prompt | self.llm_service.llm | StrOutputParser()
-            result_str = chain.invoke({
-                "input_text": input_text,
-                "is_admin": "是" if is_admin else "否"
-            })
+            result_str = self.llm_service.generate(prompt)
 
             # 解析JSON结果
             result_str = result_str.strip()

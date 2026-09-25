@@ -96,60 +96,75 @@ class OpsAgent:
             yield json.dumps({"type": "error", "error": str(e)})
 
     def _analyze_knowledge_gap(self) -> Dict[str, Any]:
-        """分析知识缺口 - P4-3核心功能"""
+        """分析知识缺口 - 语义聚类 + 优先级排序"""
         logger.info("[OpsAgent] Analyzing knowledge gap")
 
-        # 查询未命中问题
+        # 查询所有未命中问题
         unanswered_query = """
-            SELECT question, count, create_time 
-            FROM qa_unanswered 
-            ORDER BY count DESC 
-            LIMIT 20
+            SELECT question, count, create_time
+            FROM qa_unanswered
+            ORDER BY count DESC
         """
         unanswered_questions = mysql_client.fetch_all(unanswered_query) or []
 
         # 查询最近的QA日志
         qa_log_query = """
-            SELECT question, answer, create_time 
-            FROM qa_log 
-            ORDER BY create_time DESC 
+            SELECT question, answer, create_time
+            FROM qa_log
+            ORDER BY create_time DESC
             LIMIT 50
         """
         recent_qa = mysql_client.fetch_all(qa_log_query) or []
 
-        # 分析知识缺口
-        knowledge_gaps = []
-        for qa in unanswered_questions:
-            question = qa.get("question", "")
-            count = qa.get("count", 0)
+        if not unanswered_questions:
+            return {
+                "success": True,
+                "answer": "🔍 知识缺口分析报告\n\n暂无未命中问题记录。",
+                "data": {"knowledge_gaps": [], "suggestions": [], "unanswered_count": 0, "recent_qa_count": len(recent_qa)},
+                "task_type": "ops_analysis"
+            }
 
-            # 简单分类
-            gap_type = self._classify_gap(question)
+        # 语义聚类
+        clusters = self._cluster_queries(unanswered_questions, threshold=0.75)
+
+        # 按聚类构建缺口列表
+        knowledge_gaps = []
+        for cluster in clusters:
+            total_count = sum(q["count"] for q in cluster["questions"])
+            gap_type = self._classify_gap(cluster["representative"])
             knowledge_gaps.append({
-                "question": question,
-                "count": count,
+                "question": cluster["representative"],
+                "count": total_count,
+                "similar_questions": cluster["questions"],
+                "cluster_size": len(cluster["questions"]),
                 "gap_type": gap_type,
-                "priority": "high" if count > 5 else "medium" if count > 2 else "low"
+                "priority": "high" if total_count > 5 else "medium" if total_count > 2 else "low"
             })
+
+        knowledge_gaps.sort(key=lambda g: g["count"], reverse=True)
 
         # 生成建议
         suggestions = self._generate_gap_suggestions(knowledge_gaps)
 
-        answer = f"""🔍 知识缺口分析报告
+        answer = f"""🔍 知识缺口分析报告（语义聚类）
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━
 
 📊 未命中问题概览：
+- 原始问题数：{len(unanswered_questions)}，聚类后：{len(clusters)} 个主题
 - 高优先级（>5次）：{len([g for g in knowledge_gaps if g["priority"] == "high"])}
 - 中优先级（2-5次）：{len([g for g in knowledge_gaps if g["priority"] == "medium"])}
 - 低优先级（1-2次）：{len([g for g in knowledge_gaps if g["priority"] == "low"])}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━
 
-📋 TOP 未命中问题：
+📋 TOP 未命中主题：
 """
         for i, gap in enumerate(knowledge_gaps[:10], 1):
-            answer += f"{i}. [{gap['priority']}] {gap['question']} ({gap['count']}次)\n"
+            answer += f"{i}. [{gap['priority']}] {gap['question']} (累计{gap['count']}次"
+            if gap["cluster_size"] > 1:
+                answer += f"，{gap['cluster_size']}个相似问题"
+            answer += ")\n"
 
         answer += f"""
 ━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -166,10 +181,88 @@ class OpsAgent:
                 "knowledge_gaps": knowledge_gaps,
                 "suggestions": suggestions,
                 "unanswered_count": len(unanswered_questions),
+                "cluster_count": len(clusters),
                 "recent_qa_count": len(recent_qa)
             },
             "task_type": "ops_analysis"
         }
+
+    def _cluster_queries(self, questions: List[Dict], threshold: float = 0.75) -> List[Dict]:
+        """基于 HDBSCAN 对未命中 Query 做密度聚类
+
+        Args:
+            questions: [{"question": str, "count": int, ...}, ...]
+            threshold: 余弦相似度阈值，转换为距离 (1 - threshold) 作为 cluster_selection_epsilon
+
+        Returns:
+            [{"representative": str, "questions": [原始条目, ...]}, ...]
+        """
+        # 获取 embeddings
+        try:
+            from core.vector_store import vector_store_manager
+            embeddings = vector_store_manager.embeddings
+        except Exception as e:
+            logger.warning(f"无法获取 embeddings，降级为单条返回: {e}")
+            return [{"representative": q["question"], "questions": [q]} for q in questions]
+
+        texts = [q["question"] for q in questions]
+        try:
+            import numpy as np
+            vectors = embeddings.embed_documents(texts)
+            vec_matrix = np.array(vectors, dtype=np.float32)
+        except Exception as e:
+            logger.warning(f"embedding 编码失败，降级为单条返回: {e}")
+            return [{"representative": q["question"], "questions": [q]} for q in questions]
+
+        # HDBSCAN 聚类（预计算余弦距离矩阵）
+        try:
+            import hdbscan
+            # 归一化后计算余弦距离矩阵: dist = 1 - cos_sim
+            norms = np.linalg.norm(vec_matrix, axis=1, keepdims=True)
+            norms = np.where(norms == 0, 1, norms)
+            normed = vec_matrix / norms
+            cosine_dist = 1.0 - np.dot(normed, normed.T)
+            cosine_dist = np.clip(cosine_dist, 0, 2).astype(np.float64)
+
+            distance_threshold = 1.0 - threshold
+            clusterer = hdbscan.HDBSCAN(
+                min_cluster_size=2,
+                min_samples=1,
+                metric="precomputed",
+                cluster_selection_epsilon=distance_threshold,
+                cluster_selection_method="eom",
+            )
+            labels = clusterer.fit_predict(cosine_dist)
+        except Exception as e:
+            logger.warning(f"HDBSCAN 聚类失败，降级为单条返回: {e}")
+            return [{"representative": q["question"], "questions": [q]} for q in questions]
+
+        # 按标签分组，-1 为噪声点各自成簇
+        from collections import defaultdict
+        label_groups = defaultdict(list)
+        for i, label in enumerate(labels):
+            label_groups[label].append(i)
+
+        result = []
+        for label, members in label_groups.items():
+            # 簇内按 count 降序，取最高频作为代表
+            members_sorted = sorted(members, key=lambda i: questions[i].get("count", 0), reverse=True)
+            representative_idx = members_sorted[0]
+            result.append({
+                "representative": questions[representative_idx]["question"],
+                "questions": [questions[i] for i in members_sorted],
+            })
+
+        # 按簇内总 count 降序排列
+        result.sort(key=lambda c: sum(q.get("count", 0) for q in c["questions"]), reverse=True)
+
+        n_clusters = len([l for l in set(labels) if l != -1])
+        n_noise = sum(1 for l in labels if l == -1)
+        logger.info(
+            f"未命中 Query HDBSCAN 聚类: {len(questions)} 条 → "
+            f"{n_clusters} 簇 + {n_noise} 噪声点"
+        )
+        return result
 
     def _analyze_qa_trend(self) -> Dict[str, Any]:
         """分析问答趋势"""
@@ -338,19 +431,34 @@ class OpsAgent:
         return "通用知识"
 
     def _generate_gap_suggestions(self, knowledge_gaps: List[Dict]) -> List[str]:
-        """生成知识缺口建议"""
+        """基于聚类结果生成知识缺口建议"""
         suggestions = []
 
-        if knowledge_gaps:
-            high_priority = [g for g in knowledge_gaps if g.get("priority") == "high"]
-            if high_priority:
-                suggestions.append(f"优先补充高频问题：{high_priority[0].get('question', '')}")
+        if not knowledge_gaps:
+            return suggestions
 
-            tech_gaps = [g for g in knowledge_gaps if g.get("gap_type") == "技术知识"]
-            if tech_gaps:
-                suggestions.append("建议完善技术知识库")
+        high_priority = [g for g in knowledge_gaps if g.get("priority") == "high"]
+        if high_priority:
+            for gap in high_priority[:3]:
+                cluster_size = gap.get("cluster_size", 1)
+                if cluster_size > 1:
+                    suggestions.append(
+                        f"高频主题「{gap['question']}」累计 {gap['count']} 次未命中"
+                        f"（含 {cluster_size} 个相似表述），建议优先补充"
+                    )
+                else:
+                    suggestions.append(
+                        f"高频问题「{gap['question']}」累计 {gap['count']} 次未命中，建议优先补充"
+                    )
 
-            suggestions.append("可以创建一个新的知识分类来整理这些未覆盖的知识")
+        # 按类型统计
+        type_counts = {}
+        for g in knowledge_gaps:
+            t = g.get("gap_type", "通用知识")
+            type_counts[t] = type_counts.get(t, 0) + g.get("count", 0)
+
+        for gap_type, total in sorted(type_counts.items(), key=lambda x: x[1], reverse=True):
+            suggestions.append(f"「{gap_type}」类缺口累计 {total} 次未命中，建议针对性扩充该领域知识")
 
         return suggestions
 

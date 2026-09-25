@@ -55,7 +55,7 @@ class ConfigManager:
         self.MEMORY_EMBEDDING_DIM = int(os.getenv("MEMORY_EMBEDDING_DIM", "1024"))
         # L0→L1 提取触发 Token 阈值
         self.MEMORY_EXTRACTION_TOKEN_THRESHOLD = int(os.getenv(
-            "MEMORY_EXTRACTION_TOKEN_THRESHOLD", "1000"
+            "MEMORY_EXTRACTION_TOKEN_THRESHOLD", "2000"
         ))
         # 定时提取间隔（秒），默认 3 分钟
         self.MEMORY_EXTRACTION_INTERVAL_SEC = int(os.getenv(
@@ -81,7 +81,7 @@ class ConfigManager:
         )
 
         # Rerank Configuration
-        self.RERANKER_TYPE = os.getenv("RERANKER_TYPE", "bge")
+        self.RERANKER_TYPE = os.getenv("RERANKER_TYPE", "dashscope")
         # gte rerank 模型名（DashScope），默认 gte-rerank-v2（v1 多数账号未开通返回 403）
         self.RERANK_MODEL = os.getenv("RERANK_MODEL", "gte-rerank-v2")
         self.COHERE_API_KEY = os.getenv("COHERE_API_KEY", "")
@@ -90,13 +90,9 @@ class ConfigManager:
         self.QA_CACHE_ENABLED = os.getenv("QA_CACHE_ENABLED", "true").lower() == "true"
         self.QA_CACHE_TTL = int(os.getenv("QA_CACHE_TTL", "86400"))
 
-        # Text Chunking Configuration
-        self.CHUNK_STRATEGY = os.getenv("CHUNK_STRATEGY", "semantic")
-        self.CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "500"))
-        self.CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
-        self.MIN_CHUNK_SIZE = int(os.getenv("MIN_CHUNK_SIZE", "100"))
-
-        # Parent-Child Chunk Retrieval Configuration (父块语义切分，子块机械细切)
+        # Parent-Child Chunking Configuration（语义感知父子分块）
+        self.CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))          # 父块目标大小
+        self.CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "100"))     # 父块重叠
         self.CHILD_CHUNK_SIZE = int(os.getenv("CHILD_CHUNK_SIZE", "300"))
         self.CHILD_CHUNK_OVERLAP = int(os.getenv("CHILD_CHUNK_OVERLAP", "50"))
         self.PARENT_CHILD_MAX_PARENTS = int(os.getenv("PARENT_CHILD_MAX_PARENTS", "5"))
@@ -151,10 +147,8 @@ class ConfigManager:
             "EMBEDDING_MODEL": self.EMBEDDING_MODEL,
             "LOCAL_EMBEDDING_MODEL": self.LOCAL_EMBEDDING_MODEL,
             "RERANKER_TYPE": self.RERANKER_TYPE,
-            "CHUNK_STRATEGY": self.CHUNK_STRATEGY,
             "CHUNK_SIZE": self.CHUNK_SIZE,
             "CHUNK_OVERLAP": self.CHUNK_OVERLAP,
-            "MIN_CHUNK_SIZE": self.MIN_CHUNK_SIZE,
             "SEMANTIC_BREAKPOINT_TYPE": self.SEMANTIC_BREAKPOINT_TYPE,
             "SEMANTIC_BREAKPOINT_AMOUNT": self.SEMANTIC_BREAKPOINT_AMOUNT,
             "SEMANTIC_BUFFER_SIZE": self.SEMANTIC_BUFFER_SIZE,

@@ -129,31 +129,39 @@ def extract_docx(file_path: str) -> List[Document]:
 
 
 def extract_html(file_path: str) -> List[Document]:
-    """HTML 提取：去脚本/样式/导航，表格转 Markdown，提取正文"""
+    """HTML 提取：去噪音 → html2text 转 Markdown → 元数据提取"""
     from bs4 import BeautifulSoup
+    import html2text
+    from service.parser import read_text_file_safe
 
-    with open(file_path, "rb") as f:
-        soup = BeautifulSoup(f.read(), "html.parser")
+    # 自适应编码读取
+    html_text = read_text_file_safe(file_path)
+    soup = BeautifulSoup(html_text, "html.parser")
 
-    # 去掉脚本、样式、导航等噪音标签
-    for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "iframe"]):
+    # 提取网页标题
+    title = ""
+    title_tag = soup.find("title")
+    if title_tag and title_tag.string:
+        title = title_tag.string.strip()
+
+    # 去掉噪音标签
+    for tag in soup(["script", "style", "noscript", "nav", "header",
+                     "footer", "aside", "iframe"]):
         tag.decompose()
 
-    # 表格转 Markdown 后从 DOM 移除（避免 get_text 重复提取）
-    table_mds = []
-    for table in soup.find_all("table"):
-        rows = [
-            [td.get_text(" ", strip=True) for td in tr.find_all(["th", "td"])]
-            for tr in table.find_all("tr")
-        ]
-        md = _table_to_markdown(rows)
-        if md:
-            table_mds.append(md)
-        table.decompose()
+    # html2text 转标准 Markdown
+    h2t = html2text.HTML2Text()
+    h2t.ignore_links = False
+    h2t.ignore_images = False
+    h2t.body_width = 0          # 禁止硬换行折行
+    h2t.tables = True           # HTML 表格 → Markdown Table
+    h2t.unicode_snob = True     # 保留 Unicode 字符
 
-    text = (soup.body or soup).get_text("\n")
-    parts = [text] + table_mds
-    content = "\n\n".join(p.strip() for p in parts if p and p.strip())
-    if not content:
+    md_content = h2t.handle(str(soup)).strip()
+    if not md_content:
         return []
-    return [Document(page_content=content, metadata={"source": file_path, "page": 1})]
+
+    return [Document(
+        page_content=md_content,
+        metadata={"source": file_path, "file_type": "html", "title": title},
+    )]

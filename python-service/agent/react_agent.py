@@ -573,56 +573,23 @@ class ReActAgent:
     # ── LLM ────────────────────────────────────────────────────
 
     def _call_llm(self, messages: List[Dict[str, str]]) -> str:
-        """调用 LLM，将消息列表转换为单次生成请求"""
-        conversation_text = ""
-        for msg in messages:
-            role = msg["role"]
-            content = msg["content"]
-            if role == "user":
-                conversation_text += f"\n\n{content}"
-            elif role == "assistant":
-                conversation_text += f"\n\n{content}"
-
+        """调用 LLM（同步），直接传 messages"""
         try:
-            if self.llm_service.llm:
-                result, token_cb = self.llm_service._dashscope_generate(conversation_text.strip())
-                self.llm_service._last_token_callback = token_cb
-                return result
-            else:
-                from core.llm_fallback import fallback_handler
-                return f"Final Answer: {fallback_handler.registry.get('generation')}"
+            return self.llm_service.generate(messages, stop=LLMService.REACT_STOP)
         except Exception as e:
             logger.error(f"LLM call failed: {e}")
             from core.llm_fallback import fallback_handler
             return f"Final Answer: {fallback_handler.registry.get('generation')}"
 
     def _call_llm_stream(self, messages: List[Dict[str, str]]) -> Generator[str, None, str]:
-        """流式调用 LLM，逐 token yield，返回完整文本"""
-        conversation_text = ""
-        for msg in messages:
-            role = msg["role"]
-            content = msg["content"]
-            if role in ("user", "assistant"):
-                conversation_text += f"\n\n{content}"
-
+        """流式调用 LLM，逐 token yield"""
         full_text = ""
-        prompt = conversation_text.strip()
-        if self.llm_service.llm:
-            try:
-                input_tokens = self.llm_service.llm.get_num_tokens(prompt)
-                for chunk in self.llm_service.llm.stream(prompt):
-                    full_text += chunk
-                    yield chunk
-                output_tokens = self.llm_service.llm.get_num_tokens(full_text)
-                from core.llm import _TokenUsage
-                self.llm_service._last_token_callback = _TokenUsage(input_tokens, output_tokens)
-            except Exception as e:
-                logger.error(f"Stream LLM call failed: {e}")
-                from core.llm_fallback import fallback_handler
-                full_text = f"Final Answer: {fallback_handler.registry.get('generation')}"
-                for char in full_text:
-                    yield char
-        else:
+        try:
+            for chunk in self.llm_service.generate(messages, stream=True, stop=LLMService.REACT_STOP):
+                full_text += chunk
+                yield chunk
+        except Exception as e:
+            logger.error(f"Stream LLM call failed: {e}")
             from core.llm_fallback import fallback_handler
             full_text = f"Final Answer: {fallback_handler.registry.get('generation')}"
             for char in full_text:

@@ -94,28 +94,18 @@ class AgentRegistry:
 
         try:
             from core.llm import llm_service
-            if not llm_service.llm:
+            from core.config import config
+            if not config.DASHSCOPE_API_KEY:
                 return None
 
-            from langchain_core.prompts import PromptTemplate
-            from langchain_core.output_parsers import StrOutputParser
-
-            prompt = PromptTemplate.from_template(
-                """根据子任务的需求，从以下 agent 中选择最合适的一个。
-
-子任务：{sub_task}
-
-可选 agent：
-{agent_descriptions}
-
-只回复 agent 名称，不要其他内容。"""
+            prompt = (
+                "根据子任务的需求，从以下 agent 中选择最合适的一个。\n\n"
+                f"子任务：{sub_task}\n\n"
+                f"可选 agent：\n{agent_descriptions}\n\n"
+                "只回复 agent 名称，不要其他内容。"
             )
 
-            chain = prompt | llm_service.llm | StrOutputParser()
-            agent_name = chain.invoke({
-                "sub_task": sub_task,
-                "agent_descriptions": agent_descriptions
-            }).strip()
+            agent_name = llm_service.generate(prompt).strip()
 
             # 验证返回的 agent 名称
             for name in self._agents:
