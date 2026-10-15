@@ -38,15 +38,15 @@ class SemanticCluster:
     @property
     def embeddings(self):
         if self._embeddings is None:
-            from core.vector_store import vector_store_manager
+            from retrieval.vector_store import vector_store_manager
             self._embeddings = vector_store_manager.embeddings
         return self._embeddings
 
     @property
     def llm_service(self):
         if self._llm_service is None:
-            from core.llm import LLMService
-            self._llm_service = LLMService()
+            from core.llm import llm_service
+            self._llm_service = llm_service
         return self._llm_service
 
     def cluster(self, questions: List[Dict], threshold: Optional[float] = None) -> List[Dict]:

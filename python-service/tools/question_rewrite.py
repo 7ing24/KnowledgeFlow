@@ -1,6 +1,6 @@
 from typing import Dict, Any
 from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
-from core.llm import LLMService
+from core.llm import llm_service as _llm_service
 from core.config import config
 
 
@@ -56,7 +56,7 @@ class QuestionRewriteTool(Tool):
             metadata=metadata
         )
 
-        self.llm_service = LLMService()
+        self.llm_service = _llm_service
 
     def execute(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """执行问题重写，根据 retry_round 使用不同策略"""

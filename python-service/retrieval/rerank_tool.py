@@ -1,14 +1,16 @@
 from typing import Dict, Any, List, Optional
-from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
-from service.reranker import create_reranker, BaseReranker, RerankerResult
+from retrieval.reranker import create_reranker, BaseReranker, RerankerResult
 from langchain_core.documents import Document
 from core.config import config
 
 
-class RerankTool(Tool):
+class RerankTool:
     """重排序工具 - 对检索结果进行语义重排序"""
 
     def __init__(self):
+        # 延迟导入避免循环依赖（retrieval.rerank_tool → tools.base → tools/__init__ → retrieval.rerank_tool）
+        from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
+
         input_schema = ToolSchema(
             properties={
                 "query": SchemaProperty(
@@ -70,13 +72,11 @@ class RerankTool(Tool):
             description="对检索结果进行语义重排序以提高相关性"
         )
 
-        super().__init__(
-            name="rerank",
-            description="对检索结果进行语义重排序",
-            input_schema=input_schema,
-            output_schema=output_schema,
-            metadata=metadata
-        )
+        self.name = "rerank"
+        self.description = "对检索结果进行语义重排序"
+        self.input_schema = input_schema
+        self.output_schema = output_schema
+        self.metadata = metadata
 
         self.default_reranker_type = config.RERANKER_TYPE
         self.reranker = self._create_reranker(self.default_reranker_type)

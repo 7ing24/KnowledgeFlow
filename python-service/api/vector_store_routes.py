@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException
-from core.vector_store import vector_store
+from retrieval.vector_store import vector_store
 import logging
 import json
 import time

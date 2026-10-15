@@ -78,61 +78,11 @@ def _extract_pdf_page(page) -> str:
     return "\n\n".join(p for p in parts if p and p.strip())
 
 
-def extract_pdf(file_path: str) -> List[Document]:
-    """PDF 提取：正文 + Markdown 表格，每页一个 Document"""
-    import pdfplumber
-
-    documents = []
-    try:
-        with pdfplumber.open(file_path) as pdf:
-            for page_idx, page in enumerate(pdf.pages):
-                content = _extract_pdf_page(page)
-                if not content or not content.strip():
-                    continue
-                documents.append(Document(
-                    page_content=content,
-                    metadata={"source": file_path, "page": page_idx + 1},
-                ))
-    except Exception as e:
-        logger.error(f"[TableExtractor] pdfplumber failed to parse PDF: {e}")
-        raise
-    return documents
-
-
-def extract_docx(file_path: str) -> List[Document]:
-    """docx 提取：按文档顺序遍历段落与表格，单个 Document（兼容 Docx2txtLoader）"""
-    from docx import Document as DocxDocument
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-    from docx.oxml.ns import qn
-
-    doc = DocxDocument(file_path)
-    parts = []
-
-    for child in doc.element.body.iterchildren():
-        if child.tag == qn("w:p"):
-            para = Paragraph(child, doc)
-            text = para.text.strip()
-            if text:
-                parts.append(text)
-        elif child.tag == qn("w:tbl"):
-            table = Table(child, doc)
-            rows = [[cell.text for cell in row.cells] for row in table.rows]
-            md = _table_to_markdown(rows)
-            if md:
-                parts.append(md)
-
-    content = "\n\n".join(parts)
-    if not content.strip():
-        return []
-    return [Document(page_content=content, metadata={"source": file_path, "page": 1})]
-
-
 def extract_html(file_path: str) -> List[Document]:
     """HTML 提取：去噪音 → html2text 转 Markdown → 元数据提取"""
     from bs4 import BeautifulSoup
     import html2text
-    from service.parser import read_text_file_safe
+    from parsing.parser import read_text_file_safe
 
     # 自适应编码读取
     html_text = read_text_file_safe(file_path)

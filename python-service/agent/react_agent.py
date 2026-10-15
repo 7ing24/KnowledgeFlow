@@ -5,18 +5,18 @@ import time
 import logging
 import json
 from typing import Dict, Any, Optional, List, Generator
-from datetime import datetime
 
 
 from engine.state import AgentState, AgentStatus, AgentStep, StepType, TerminationCondition
 from engine.events import (
-    EventBus, event_bus,
+    event_bus,
     RunStartedEvent, RunCompletedEvent, RunFailedEvent,
     StepStartedEvent, StepCompletedEvent, StepFailedEvent,
     ToolCallCompletedEvent, ToolCallFailedEvent,
 )
 from agent.memory_agent import MemoryAgent
-from agent.react_parser import ReActParser, ParsedReActOutput
+from core.text_utils import estimate_tokens
+from agent.react_parser import ReActParser
 from agent.react_prompts import ReActPrompts
 from core.llm import LLMService, llm_service
 from tools.registry import tool_registry
@@ -109,11 +109,10 @@ class ReActAgent:
                                    trace_id=trace_id, parent_run_id=parent_run_id)
 
         try:
-            initial_prompt = self.prompts.build_initial_messages(
+            messages = self.prompts.build_initial_messages(
                 question=question, conversation_history=conversation_history,
                 context="", tool_registry=self.tool_registry,
             )
-            messages = [{"role": "user", "content": initial_prompt}]
 
             self.event_bus.publish(RunStartedEvent(
                 run_id=state.run_id, goal=state.goal, input_data=question,
@@ -159,11 +158,10 @@ class ReActAgent:
                 collector.start_timer("react")
             yield json.dumps({"type": "start", "task_type": "react"})
 
-            initial_prompt = self.prompts.build_initial_messages(
+            messages = self.prompts.build_initial_messages(
                 question=question, conversation_history=conversation_history,
                 context="", tool_registry=self.tool_registry,
             )
-            messages = [{"role": "user", "content": initial_prompt}]
 
             state.start()
             self.event_bus.publish(RunStartedEvent(
@@ -406,7 +404,7 @@ class ReActAgent:
         # 估算初始 token 数：system prompt + user message + context
         estimated_tokens = context_token_count
         for msg in messages:
-            estimated_tokens += MemoryAgent._estimate_tokens(msg.get("content", ""))
+            estimated_tokens += estimate_tokens(msg.get("content", ""))
 
         for iteration in range(self.max_iterations):
             if TerminationCondition.should_terminate(state):
@@ -468,7 +466,6 @@ class ReActAgent:
                 step.step_name = f"{parsed.tool_name}"
                 step.step_type = StepType.TOOL_CALL
                 # Loop detection
-                # Loop detection
                 call_key = (parsed.tool_name, json.dumps(parsed.parameters, sort_keys=True))
                 if call_key in last_tool_calls:
                     messages.append({
@@ -491,12 +488,12 @@ class ReActAgent:
                 messages.append({"role": "user", "content": f"Observation: {observation}"})
 
                 # Token 追踪：超出阈值时裁剪最早的 observation 轮次
-                estimated_tokens += MemoryAgent._estimate_tokens(llm_response)
-                estimated_tokens += MemoryAgent._estimate_tokens(f"Observation: {observation}")
+                estimated_tokens += estimate_tokens(llm_response)
+                estimated_tokens += estimate_tokens(f"Observation: {observation}")
                 if estimated_tokens > self.MAX_CONTEXT_TOKENS:
                     self._trim_old_observations(messages)
                     estimated_tokens = sum(
-                        MemoryAgent._estimate_tokens(m.get("content", ""))
+                        estimate_tokens(m.get("content", ""))
                         for m in messages
                     )
                     logger.info(f"[{state.run_id}] Trimmed old observations, "

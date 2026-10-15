@@ -11,7 +11,7 @@ import json
 import logging
 from typing import List, Dict, Any, Optional
 
-from core.llm import LLMService
+from core.llm import llm_service as _llm_service
 from memory.memory_prompts import MEMORY_EXTRACT_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 class MemoryExtractor:
     """从原始对话中提取长期记忆和用户画像"""
 
-    def __init__(self, llm_service: Optional[LLMService] = None):
-        self.llm_service = llm_service or LLMService()
+    def __init__(self, llm_service=None):
+        self.llm_service = llm_service or _llm_service
 
     def extract(
         self,

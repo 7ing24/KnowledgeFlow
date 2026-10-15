@@ -199,7 +199,7 @@ class OpsAgent:
         """
         # 获取 embeddings
         try:
-            from core.vector_store import vector_store_manager
+            from retrieval.vector_store import vector_store_manager
             embeddings = vector_store_manager.embeddings
         except Exception as e:
             logger.warning(f"无法获取 embeddings，降级为单条返回: {e}")
@@ -731,21 +731,6 @@ class OpsAgent:
             "task_type": "ops_analysis"
         }
 
-    def get_analysis_options(self) -> Dict[str, Any]:
-        """获取可执行的分析选项"""
-        return {
-            "available_analysis": self.analysis_types,
-            "usage": {
-                "knowledge_gap": "分析知识缺口和未命中问题",
-                "qa_trend": "分析问答趋势和统计",
-                "user_activity": "分析用户活跃度",
-                "full_report": "生成完整运营报告（推荐）",
-                "hot_questions": "分析热门问题日报/周报",
-                "knowledge_growth": "分析知识库增长趋势",
-                "agent_success_rate": "分析Agent成功率与失败率",
-                "tool_call_failures": "分析工具调用失败排行"
-            }
-        }
 
 
 # 全局实例

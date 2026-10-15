@@ -23,8 +23,8 @@ class InspectionAgent:
         """延迟加载 LLM 服务"""
         if self._llm_service is None:
             try:
-                from core.llm import LLMService
-                self._llm_service = LLMService()
+                from core.llm import llm_service
+                self._llm_service = llm_service
             except Exception as e:
                 logger.warning(f"[InspectionAgent] LLM service unavailable: {e}")
                 self._llm_service = False
@@ -168,7 +168,7 @@ class InspectionAgent:
 
             # 获取 embeddings
             try:
-                from core.vector_store import vector_store_manager
+                from retrieval.vector_store import vector_store_manager
                 embeddings = vector_store_manager.embeddings
             except Exception as e:
                 logger.warning(f"无法获取 embeddings: {e}")
@@ -577,15 +577,3 @@ class InspectionAgent:
                 "error": True
             }
 
-    def get_inspection_summary(self) -> Dict[str, Any]:
-        """获取巡检摘要（不执行详细检测）"""
-        return {
-            "available_inspections": self.inspection_types,
-            "usage": {
-                "duplicate": "基于 chunk 语义相似度检测重复知识片段",
-                "low_quality": "检测内容过短或过长的片段",
-                "stale": "检测30天以上未更新的文档",
-                "unpopular": "检测7天内无人访问的文档",
-                "full": "执行完整巡检（包含以上四项）"
-            }
-        }

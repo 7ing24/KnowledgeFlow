@@ -1,6 +1,6 @@
 from typing import Dict, Any
 from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
-from core.vector_store import vector_store
+from retrieval.vector_store import vector_store
 from core.config import config
 
 

@@ -89,7 +89,7 @@ class SemanticCacheStore:
     @property
     def embeddings(self):
         if self._embeddings is None:
-            from core.vector_store import vector_store_manager
+            from retrieval.vector_store import vector_store_manager
             self._embeddings = vector_store_manager.embeddings
         return self._embeddings
 

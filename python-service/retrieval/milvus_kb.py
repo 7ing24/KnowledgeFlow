@@ -9,7 +9,7 @@ from typing import List, Optional
 
 from dotenv import load_dotenv
 from langchain_core.documents import Document
-from core.milvus_store import MilvusStore
+from retrieval.milvus_store import MilvusStore
 
 load_dotenv()
 

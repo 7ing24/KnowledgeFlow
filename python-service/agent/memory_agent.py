@@ -8,9 +8,10 @@
 
 import logging
 from typing import Dict, Any, Optional, List
+from core.text_utils import estimate_tokens
 
 from tools.registry import tool_registry
-from core.llm import LLMService
+from core.llm import llm_service as _llm_service
 from memory.memory_prompts import MEMORY_USAGE_PROMPT
 from core.config import config
 
@@ -26,7 +27,7 @@ class MemoryAgent:
     DEFAULT_PROCEDURAL_K = 2
 
     def __init__(self):
-        self.llm_service = LLMService()
+        self.llm_service = _llm_service
         self._l1_manager = None
 
     @property
@@ -41,12 +42,13 @@ class MemoryAgent:
     # 记忆加载（三层合并）
     # =========================================================================
 
-    def load_memory(self, state, max_rounds: int = 10) -> dict:
+    def load_memory(self, state, max_rounds: int = 10, include_l1: bool = True) -> dict:
         """加载完整记忆上下文：L1 长期记忆 + L0 工作记忆 + L2 用户画像
 
         Args:
             state: AgentState
             max_rounds: L0 最大加载轮数
+            include_l1: 是否加载 L1 长期记忆（管理场景可关闭以减少干扰）
 
         Returns:
             {"text": str, "token_count": int}
@@ -59,9 +61,9 @@ class MemoryAgent:
             if user_profile:
                 context_parts.append(f"[用户画像] {user_profile}")
 
-        # 2. L1 长期记忆检索
+        # 2. L1 长期记忆检索（管理场景可跳过）
         l1_memories = None
-        if state.user_id and state.original_input:
+        if include_l1 and state.user_id and state.original_input:
             logger.info(
                 f"[{state.run_id}] L1 长期记忆检索开始 — "
                 f"query: {state.original_input[:50]}..."
@@ -128,7 +130,7 @@ class MemoryAgent:
             )
 
         text = "\n\n".join(context_parts) if context_parts else ""
-        return {"text": text, "token_count": self._estimate_tokens(text)}
+        return {"text": text, "token_count": estimate_tokens(text)}
 
     def _load_long_term_memory(
         self, query: str, user_id: int
@@ -237,16 +239,3 @@ class MemoryAgent:
             for k in ["semantic", "episodic", "procedural"]
         )
 
-    @staticmethod
-    def _estimate_tokens(text: str) -> int:
-        """估算文本 token 数（中英文混合的简单估算）
-
-        中文约 1.5 字符/token，英文约 4 字符/token。
-        对混合文本取折中值 ~2.5 字符/token。
-        """
-        if not text:
-            return 0
-        chinese_chars = sum(1 for c in text if '\u4e00' <= c <= '\u9fff')
-        other_chars = len(text) - chinese_chars
-        tokens = chinese_chars / 1.5 + other_chars / 4.0
-        return int(tokens) + 1

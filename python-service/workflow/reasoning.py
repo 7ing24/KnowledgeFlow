@@ -1,8 +1,8 @@
 from typing import Dict, Any, Optional, List, Generator
 from types import SimpleNamespace
-from core.llm import LLMService
-from core.vector_store import vector_store
-from service.retrieval import RetrievalAgent
+from core.llm import llm_service as _llm_service
+from retrieval.vector_store import vector_store
+from retrieval.retrieval import RetrievalAgent
 from engine.planner import Planner
 from tools.registry import tool_registry
 from tools.question_rewrite import QuestionRewriteTool
@@ -20,7 +20,7 @@ class ReasoningAgent:
     """
 
     def __init__(self):
-        self.llm_service = LLMService()
+        self.llm_service = _llm_service
         self.vector_store = vector_store
         self.retrieval_agent = RetrievalAgent()
         self.planner = Planner()

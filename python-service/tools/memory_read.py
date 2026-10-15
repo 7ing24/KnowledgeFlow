@@ -2,7 +2,7 @@ from typing import Dict, Any, List
 from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
 from core.config import config
 from core.redis_client import redis_client
-from core.llm import LLMService
+from core.llm import llm_service as _llm_service
 from core.text_utils import estimate_tokens
 
 KEEP_RECENT_MSG = 20  # 保留最近 10 轮完整对话（每轮 1 user + 1 assistant，共 20 条消息）不压缩
@@ -75,7 +75,7 @@ class WorkingMemoryReadTool(Tool):
             metadata=metadata
         )
 
-        self.llm_service = LLMService()
+        self.llm_service = _llm_service
 
     def execute(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         conversation_id = parameters.get("conversation_id")

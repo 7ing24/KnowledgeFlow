@@ -103,10 +103,10 @@ public class DashboardServiceImpl implements DashboardService {
         }
         stats.setUnansweredQuestions(unansweredMaps);
 
-        // 5. Question Trends (Last 7 days)
+        // 5. Question Trends (Last 30 days)
         QueryWrapper<QaLog> trendWrapper = new QueryWrapper<>();
         trendWrapper.select("DATE_FORMAT(create_time, '%Y-%m-%d') as date", "count(*) as count")
-                .ge("create_time", LocalDateTime.now().minusDays(7))
+                .ge("create_time", LocalDateTime.now().minusDays(30))
                 .groupBy("date")
                 .orderByAsc("date");
         stats.setQuestionTrends(qaLogMapper.selectMaps(trendWrapper));

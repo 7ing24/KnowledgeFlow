@@ -1,6 +1,6 @@
 from typing import Dict, Any
 from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
-from core.llm import LLMService
+from core.llm import llm_service as _llm_service
 from core.config import config
 
 
@@ -67,7 +67,7 @@ class DocSummaryTool(Tool):
         )
         
         # 初始化 LLM 服务
-        self.llm_service = LLMService()
+        self.llm_service = _llm_service
     
     def execute(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """执行文档摘要生成"""

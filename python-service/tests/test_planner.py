@@ -2,7 +2,7 @@
 
 import pytest
 from engine.planner import Planner, QuestionType
-from intent.classifier import IntentType, IntentResult
+from engine.classifier import IntentType, IntentResult
 from engine.state import AgentState
 
 

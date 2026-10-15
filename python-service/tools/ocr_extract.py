@@ -1,6 +1,6 @@
 from typing import Dict, Any
 from tools.base import Tool, ToolSchema, SchemaProperty, ToolMetadata
-from core.llm import LLMService
+from core.llm import llm_service as _llm_service
 from core.config import config
 
 
@@ -51,7 +51,7 @@ class OCRExtractTool(Tool):
         )
         
         # 初始化 LLM 服务（用于 OCR 功能）
-        self.llm_service = LLMService()
+        self.llm_service = _llm_service
     
     def execute(self, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """执行OCR文字提取"""
@@ -61,7 +61,7 @@ class OCRExtractTool(Tool):
         
         try:
             # 使用 LLM 服务的 OCR 功能
-            extracted_text = self.llm_service.extract_text_from_image(image_url)
+            extracted_text = self.llm_service._extract_text_from_image(image_url)
             
             config.logger.info(f"OCR extraction completed, extracted {len(extracted_text)} characters")
             

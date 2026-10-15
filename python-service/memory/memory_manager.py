@@ -15,7 +15,7 @@ import logging
 from typing import List, Optional, Dict, Any
 
 from dotenv import load_dotenv
-from core.milvus_store import MilvusStore
+from retrieval.milvus_store import MilvusStore
 
 load_dotenv()
 

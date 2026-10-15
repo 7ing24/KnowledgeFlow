@@ -1,8 +1,8 @@
 from typing import Dict, Any, Optional, Generator, List
 from tools.question_rewrite import QuestionRewriteTool
 from tools.knowledge_search import KnowledgeSearchTool
-from tools.citation import CitationIntegrator, CitationTracker
-from core.vector_store import vector_store
+from retrieval.citation import CitationIntegrator, CitationTracker
+from retrieval.vector_store import vector_store
 from core.config import config
 import logging
 import json
@@ -300,23 +300,6 @@ class RetrievalAgent:
             documents=documents,
             scores=scores,
             query=query
-        )
-
-    def track_retrieval(
-        self,
-        query: str,
-        rewritten_query: str,
-        retrieved_docs: List[Dict[str, Any]],
-        reranked_docs: List[Dict[str, Any]],
-        final_answer: str
-    ) -> Dict[str, Any]:
-        """追踪检索链路"""
-        return self.citation_tracker.track(
-            query=query,
-            rewritten_query=rewritten_query,
-            retrieved_docs=retrieved_docs,
-            reranked_docs=reranked_docs,
-            final_answer=final_answer
         )
 
     def get_stats(self) -> Dict[str, Any]:

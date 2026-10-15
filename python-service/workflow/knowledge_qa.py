@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from agent.memory_agent import MemoryAgent
 from engine.events import event_bus
 from agent.react_agent import ReActAgent
-from service.retrieval import RetrievalAgent
+from retrieval.retrieval import RetrievalAgent
 import logging
 import json
 

@@ -54,18 +54,9 @@ class MemoryScheduler:
 
     def estimate_tokens(self, messages: List[Dict[str, Any]]) -> int:
         """估算消息列表的 Token 数（混合中英文）"""
-        total_text = ""
-        for msg in messages:
-            total_text += msg.get("content", "") + " "
-
-        chinese_chars = sum(1 for c in total_text if '\u4e00' <= c <= '\u9fff')
-        other_chars = len(total_text) - chinese_chars
-
-        tokens = (
-            chinese_chars / self.CHINESE_CHARS_PER_TOKEN
-            + other_chars / self.ENGLISH_CHARS_PER_TOKEN
-        )
-        return int(tokens) + 1
+        from core.text_utils import estimate_tokens as _estimate
+        total_text = " ".join(msg.get("content", "") for msg in messages)
+        return _estimate(total_text)
 
     def should_extract(self, messages: List[Dict[str, Any]]) -> bool:
         """判断消息是否达到提取阈值"""

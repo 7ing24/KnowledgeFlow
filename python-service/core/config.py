@@ -96,6 +96,8 @@ class ConfigManager:
         self.CHILD_CHUNK_SIZE = int(os.getenv("CHILD_CHUNK_SIZE", "300"))
         self.CHILD_CHUNK_OVERLAP = int(os.getenv("CHILD_CHUNK_OVERLAP", "50"))
         self.PARENT_CHILD_MAX_PARENTS = int(os.getenv("PARENT_CHILD_MAX_PARENTS", "5"))
+        self.MIN_CHUNK_SIZE = int(os.getenv("MIN_CHUNK_SIZE", "100"))
+        self.CHUNK_STRATEGY = os.getenv("CHUNK_STRATEGY", "parent_child")  # parent_child | structural | semantic
 
         # Semantic Chunking Tuning (only used when CHUNK_STRATEGY=semantic)
         self.SEMANTIC_BREAKPOINT_TYPE = os.getenv("SEMANTIC_BREAKPOINT_TYPE", "percentile")

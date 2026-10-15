@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from service.enhanced_pdf_parser import EnhancedPDFParser
+from parsing.enhanced_pdf_parser import EnhancedPDFParser
 
 
 # ---------------------------------------------------------------------------

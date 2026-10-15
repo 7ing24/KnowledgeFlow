@@ -2,7 +2,7 @@
 
 import pytest
 from langchain_core.documents import Document
-from service.parent_child_chunker import ParentChildChunker
+from parsing.parent_child_chunker import ParentChildChunker
 
 
 @pytest.fixture

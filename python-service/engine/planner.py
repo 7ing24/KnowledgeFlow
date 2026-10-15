@@ -1,6 +1,6 @@
 from typing import Dict, Any, List, Optional, Tuple
 from engine.state import AgentState, AgentStep, StepType, TerminationCondition, IntermediateConclusion
-from intent.classifier import IntentClassifier, IntentType, IntentResult
+from engine.classifier import IntentClassifier, IntentType, IntentResult
 from dataclasses import dataclass
 import time
 import logging
@@ -151,27 +151,41 @@ class Planner:
         return self._rewrite_simple(question)
 
     def _get_llm(self):
-        """检查 LLM 是否可用"""
-        from core.config import config
-        return bool(config.DASHSCOPE_API_KEY)
+        """延迟获取 LLM 实例"""
+        if not hasattr(self, '_llm'):
+            try:
+                from core.llm import llm_service
+                self._llm = llm_service.llm
+            except Exception:
+                self._llm = None
+        return self._llm
 
     def _rewrite_with_llm(self, question: str, conversation_context: str, llm) -> RewriteResult:
         """LLM 语义改写"""
-        from core.llm import llm_service
+        from langchain_core.prompts import PromptTemplate
+        from langchain_core.output_parsers import StrOutputParser
 
-        prompt = (
-            "请对以下用户问题进行改写，目标是提升知识库检索的召回率。\n\n"
-            "改写规则：\n"
-            "1. 补全省略的主语/宾语\n"
-            "2. 将口语化表达转为书面化\n"
-            "3. 将代词替换为具体指代（结合上下文）\n"
-            "4. 保留原始意图，不要改变问题含义\n\n"
-            f"对话上下文：{conversation_context or '无'}\n\n"
-            f"用户问题：{question}\n\n"
-            "请直接输出改写后的问题，不要解释。"
+        prompt = PromptTemplate.from_template(
+            """请对以下用户问题进行改写，目标是提升知识库检索的召回率。
+
+改写规则：
+1. 补全省略的主语/宾语
+2. 将口语化表达转为书面化
+3. 将代词替换为具体指代（结合上下文）
+4. 保留原始意图，不要改变问题含义
+
+对话上下文：{conversation_context}
+
+用户问题：{question}
+
+请直接输出改写后的问题，不要解释。"""
         )
 
-        rewritten = llm_service.generate(prompt).strip()
+        chain = prompt | llm | StrOutputParser()
+        rewritten = chain.invoke({
+            "question": question,
+            "conversation_context": conversation_context or "无"
+        }).strip()
 
         return RewriteResult(
             original_question=question,

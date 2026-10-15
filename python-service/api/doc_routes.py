@@ -1,8 +1,8 @@
 import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from service.parser import DocumentParser
-from core.vector_store import vector_store
+from parsing.parser import DocumentParser
+from retrieval.vector_store import vector_store
 import os
 import logging
 import json

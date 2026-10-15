@@ -3,6 +3,7 @@
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 from agent.memory_agent import MemoryAgent
+from core.text_utils import estimate_tokens
 from engine.state import AgentState
 
 
@@ -211,18 +212,18 @@ class TestEstimateTokens:
     """测试 Token 估算"""
 
     def test_estimate_empty(self):
-        assert MemoryAgent._estimate_tokens("") == 0
+        assert estimate_tokens("") == 0
 
     def test_estimate_chinese(self):
-        tokens = MemoryAgent._estimate_tokens("你好世界")
+        tokens = estimate_tokens("你好世界")
         assert 2 <= tokens <= 4  # 中文 ~1.5 chars/token
 
     def test_estimate_english(self):
-        tokens = MemoryAgent._estimate_tokens("Hello world")
+        tokens = estimate_tokens("Hello world")
         assert 2 <= tokens <= 4  # 英文 ~4 chars/token
 
     def test_estimate_mixed(self):
-        tokens = MemoryAgent._estimate_tokens("你好world测试test")
+        tokens = estimate_tokens("你好world测试test")
         assert tokens > 0
 
 

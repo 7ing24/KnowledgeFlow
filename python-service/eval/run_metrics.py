@@ -539,14 +539,13 @@ def compute_memory_metrics(ds: DataSources) -> dict:
                 f"{m['role']}: {m['content']}" for m in early
             )
             try:
-                from core.llm import LLMService
-                llm = LLMService()
+                from core.llm import llm_service
                 prompt = (
                     "请将以下对话压缩为结构化摘要，按用户提问逐条总结，不要遗漏：\n\n"
                     f"{early_text}\n\n"
                     "用\"用户询问了以下问题：\"开头，每个问题一行，纯文本输出。"
                 )
-                summary = llm.generate(prompt)
+                summary = llm_service.generate(prompt)
                 after_text = f"[历史对话摘要] {summary}\n{recent_text}"
                 src = "LLM摘要(实时生成)"
             except Exception as e:

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from core.llm import LLMService
+from core.llm import llm_service
 from core.config import config
 from core.redis_client import redis_client
 from agent.router_agent import RouterAgent
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 router_agent = RouterAgent()
-llm_service = LLMService()
+# llm_service already imported from core.llm
 
 # ── 知识问答答案缓存（Redis 精确 + Milvus 语义两层） ────────────────
 _CACHE_PREFIX = "qa:answer:"
@@ -39,7 +39,7 @@ def _lookup_cached_answer(question: str):
 
     # 语义命中 → 用匹配到的历史问题文本作为 Redis key 再查一次精确缓存
     try:
-        from service.semantic_cache import semantic_cache_store
+        from retrieval.semantic_cache import semantic_cache_store
         found, matched_q, _sim = semantic_cache_store.lookup(question)
         if found and matched_q:
             matched_key = _cache_key(matched_q)
@@ -63,7 +63,7 @@ def _cache_answer(question: str, answer: str, task_type: str, is_error: bool = F
         logger.warning(f"Cache answer (redis) failed: {e}")
         return
     try:
-        from service.semantic_cache import semantic_cache_store
+        from retrieval.semantic_cache import semantic_cache_store
         semantic_cache_store.add_question(question)
     except Exception as e:
         logger.warning(f"Cache answer (semantic index) failed: {e}")

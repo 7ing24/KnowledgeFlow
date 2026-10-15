@@ -2,7 +2,7 @@
 
 import pytest
 from agent.router_agent import RouterAgent, TaskType
-from intent.classifier import IntentType
+from engine.classifier import IntentType
 
 
 @pytest.fixture

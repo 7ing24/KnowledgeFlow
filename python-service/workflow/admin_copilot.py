@@ -1,7 +1,7 @@
 from typing import Dict, Any, Optional, Generator
 from types import SimpleNamespace
 from core.mysql_client import mysql_client
-from service.ops import ops_agent
+from workflow.ops import ops_agent
 from agent.memory_agent import MemoryAgent
 from engine.trace_collector import TraceCollector
 import logging
@@ -35,8 +35,8 @@ class AdminCopilotAgent:
         """延迟加载 LLM 服务"""
         if self._llm_service is None:
             try:
-                from core.llm import LLMService
-                self._llm_service = LLMService()
+                from core.llm import llm_service
+                self._llm_service = llm_service
             except Exception as e:
                 logger.warning(f"[AdminCopilotAgent] LLM service unavailable: {e}")
                 self._llm_service = False

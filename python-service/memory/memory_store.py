@@ -36,8 +36,8 @@ class MemoryStore:
     def llm_service(self):
         """延迟加载 LLMService"""
         if self._llm_service is None:
-            from core.llm import LLMService
-            self._llm_service = LLMService()
+            from core.llm import llm_service
+            self._llm_service = llm_service
         return self._llm_service
 
     # =========================================================================
@@ -171,36 +171,6 @@ class MemoryStore:
             "message_count": len(messages),
         }
 
-    # =========================================================================
-    # 提取日志记录（可选，用于监控）
-    # =========================================================================
-
-    def log_extraction(
-        self,
-        user_id: int,
-        conversation_id: str,
-        result: Dict[str, Any],
-    ) -> None:
-        """记录提取日志到 MySQL（非关键路径，失败不影响主流程）"""
-        try:
-            import time
-            user_memory_client.update_user_memory(
-                str(user_id),
-                f"extraction_log:{int(time.time())}",
-                {
-                    "conversation_id": conversation_id,
-                    "message_count": result.get("message_count", 0),
-                    "token_count": result.get("token_count", 0),
-                    "semantic_count": result.get("semantic_count", 0),
-                    "episodic_count": result.get("episodic_count", 0),
-                    "procedural_count": result.get("procedural_count", 0),
-                    "success": result.get("success", False),
-                },
-                source="memory_store",
-                confidence=1.0,
-            )
-        except Exception as e:
-            logger.debug(f"记录提取日志失败（非关键）: {e}")
 
 
 # =============================================================================

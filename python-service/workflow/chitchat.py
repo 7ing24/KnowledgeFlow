@@ -1,6 +1,6 @@
 from typing import Dict, Any, Optional, Generator
 from types import SimpleNamespace
-from core.llm import llm
+from core.llm import llm_service
 from agent.memory_agent import MemoryAgent
 from engine.trace_collector import TraceCollector
 import logging
@@ -171,7 +171,7 @@ class ChitChatAgent:
                 f"回复要简短有趣，100字以内。不要说'你可以问我知识类问题'这种话。{context_section}\n用户说：{question}"
             )
             full_answer = ""
-            for chunk in llm.generate(prompt, stream=True):
+            for chunk in llm_service.generate(prompt, stream=True):
                 full_answer += chunk
                 yield json.dumps({"type": "token", "content": chunk})
 
@@ -280,7 +280,7 @@ class ChitChatAgent:
 
 用户说：{question}"""
 
-            response = llm.generate(prompt, temperature=0.7, max_tokens=150)
+            response = llm_service.generate(prompt, temperature=0.7, max_tokens=150)
             return response.strip()
         except:
             return self.chitchat_prompts["default"][0]
